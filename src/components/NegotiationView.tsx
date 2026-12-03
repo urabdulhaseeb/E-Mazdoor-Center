@@ -7,6 +7,7 @@ import {
   Lock,
   Minus,
   Plus,
+  Send,
   Truck,
   UserCheck,
   XCircle,
@@ -26,7 +27,7 @@ import type {
   NegotiationDoc,
   OfferDoc,
 } from '../../shared/types.ts';
-import { type TranscriptLine, VoiceConsole } from './VoiceConsole.tsx';
+import { SpeakButton } from './SpeakButton.tsx';
 import {
   AvatarInitials,
   formatWage,
@@ -34,6 +35,7 @@ import {
   StatusChip,
   triggerHaptic,
 } from './ui/DesignSystem.tsx';
+import { VoiceInput } from './ui/VoiceField.tsx';
 
 interface NegotiationApiResponse {
   negotiation: NegotiationDoc;
@@ -93,6 +95,7 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [replyText, setReplyText] = useState('');
   const [lockedDeal, setLockedDeal] = useState<DealDoc | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -299,6 +302,21 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
           </button>
         </div>
 
+        <VoiceInput
+          id="private-budget-voice"
+          label={language === 'ur' ? 'یا بول کر / لکھ کر بجٹ درج کریں (PKR)' : 'Or speak / type max budget (PKR)'}
+          promptText={language === 'ur' ? 'اپنا زیادہ سے زیادہ روزانہ بجٹ روپے میں بولیں یا لکھیں' : 'Speak or enter your maximum daily budget'}
+          voiceMode="number"
+          dir="ltr"
+          value={privateBudgetInput > 0 ? String(privateBudgetInput) : ''}
+          onChange={(v) => {
+            const num = Number(v.replace(/[^\d]/g, ''));
+            if (Number.isFinite(num)) setPrivateBudgetInput(Math.min(25000, num));
+          }}
+          language={language}
+          placeholder="3800"
+        />
+
         <button
           type="button"
           disabled={busy}
@@ -424,10 +442,10 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
     );
   }
 
-  /* ================= ACTIVE DARK CHARCOAL CALL SCREEN ================= */
-  const transcriptLines: TranscriptLine[] = (negotiation?.rounds || []).map((r, idx) => ({
+  /* ================= ACTIVE DARK CHARCOAL NEGOTIATION SCREEN ================= */
+  const transcriptLines = (negotiation?.rounds || []).map((r, idx) => ({
     id: `${negotiation?.id}_${idx}_${r.timestamp}`,
-    speaker: r.speaker === 'worker' || r.speaker === 'contractor' ? 'user' : 'agent',
+    speaker: (r.speaker === 'worker' || r.speaker === 'contractor' ? 'user' : 'agent') as 'user' | 'agent',
     textUr: r.messageUr,
     textEn: r.messageEn,
   }));
@@ -531,27 +549,113 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
         </div>
       )}
 
-      {/* Agent Spoken Line + 96px Mic Hero (Dark Variant) */}
-      <VoiceConsole
-        mode="negotiation"
-        variant="dark"
-        language={language}
-        promptUr={agentPromptUr || 'بات چیت شروع ہو رہی ہے...'}
-        promptEn={agentPromptEn || 'Starting negotiation...'}
-        transcripts={transcriptLines}
-        busy={busy}
-        contextPrompt={`Negotiating daily wage for ${offer.skill} in ${offer.area}. Current offer Rs ${currentAmount}.`}
-        quickReplies={[
-          { labelUr: 'ہاں، ڈن ہے', labelEn: 'Haan, done', text: 'Haan, done hai' },
-          {
-            labelUr: '200 روپے بڑھا دیں',
-            labelEn: '+PKR 200',
-            text: `${currentAmount + 200} rupay kar dein`,
-          },
-          { labelUr: 'کھانا شامل کر دیں', labelEn: 'Include meal', text: 'Khana shamil kar dein toh done hai' },
-        ]}
-        onUtterance={(text) => sendTurn({ utterance: text })}
-      />
+      {/* Agent Message + Recent Rounds + Inline Voice/Text Reply */}
+      <div className="rounded-[20px] bg-white/[0.07] border border-white/10 p-4 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <Soundbars mode={busy ? 'thinking' : 'idle'} tone="mint" size="sm" />
+              <span className="type-micro text-[#5DF9C0] font-medium">
+                {language === 'ur' ? 'مذاکرات ایجنٹ' : 'Negotiation Agent'}
+              </span>
+            </div>
+            <p className="type-body text-white">
+              {language === 'ur'
+                ? agentPromptUr || 'بات چیت شروع ہو رہی ہے...'
+                : agentPromptEn || 'Starting negotiation...'}
+            </p>
+          </div>
+          <SpeakButton
+            text={language === 'ur' ? agentPromptUr : agentPromptEn}
+            language={language}
+            compact
+            onDark
+          />
+        </div>
+
+        {transcriptLines.length > 0 && (
+          <div className="space-y-2 max-h-36 overflow-y-auto pt-2 border-t border-white/10">
+            {transcriptLines.slice(-4).map((line) => (
+              <div
+                key={line.id}
+                className={`flex ${line.speaker === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[88%] px-3.5 py-2 rounded-[14px] type-caption ${
+                    line.speaker === 'user'
+                      ? 'bg-[#3B1EFF] text-white'
+                      : 'bg-white/12 text-white/90'
+                  }`}
+                >
+                  {language === 'ur' ? line.textUr : line.textEn}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Quick Reply Chips */}
+        <div className="flex flex-wrap gap-2">
+          {[
+            { labelUr: 'ہاں، ڈن ہے', labelEn: 'Haan, done', text: 'Haan, done hai' },
+            {
+              labelUr: '200 روپے بڑھا دیں',
+              labelEn: '+PKR 200',
+              text: `${currentAmount + 200} rupay kar dein`,
+            },
+            {
+              labelUr: 'کھانا شامل کر دیں',
+              labelEn: 'Include meal',
+              text: 'Khana shamil kar dein toh done hai',
+            },
+          ].map((qr) => (
+            <button
+              key={qr.text}
+              type="button"
+              disabled={busy}
+              onClick={() => void sendTurn({ utterance: qr.text })}
+              className="min-h-[40px] px-3.5 rounded-full bg-white/12 text-white type-caption font-medium active:scale-[0.97] disabled:opacity-45"
+            >
+              {language === 'ur' ? qr.labelUr : qr.labelEn}
+            </button>
+          ))}
+        </div>
+
+        {/* Inline Voice + Text Reply Bar */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const txt = replyText.trim();
+            if (!txt || busy) return;
+            setReplyText('');
+            void sendTurn({ utterance: txt });
+          }}
+        >
+          <VoiceInput
+            variant="dark"
+            value={replyText}
+            onChange={setReplyText}
+            language={language}
+            disabled={busy}
+            promptText={language === 'ur' ? 'اپنا جواب یا نیا ریٹ بولیں یا لکھیں' : 'Speak or type your reply or counter offer'}
+            placeholder={
+              language === 'ur'
+                ? 'جواب بولیں یا لکھیں (مثلاً 3500 روپے کر دیں)...'
+                : 'Speak or type reply (e.g. 3500 rupay)...'
+            }
+            trailingAction={
+              <button
+                type="submit"
+                disabled={busy || !replyText.trim()}
+                aria-label="Send reply"
+                className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#5DF9C0] text-[#292D3A] flex items-center justify-center shrink-0 disabled:opacity-45 active:scale-[0.96]"
+              >
+                <Send className="w-5 h-5" strokeWidth={2} />
+              </button>
+            }
+          />
+        </form>
+      </div>
 
       {/* Counter Offer +/- 100 Stepper */}
       <div className="rounded-[20px] bg-white/8 border border-white/10 p-4 flex flex-wrap items-center justify-between gap-3">

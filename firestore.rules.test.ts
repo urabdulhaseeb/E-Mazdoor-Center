@@ -48,7 +48,7 @@ describe('Firestore Security Rules (Security Invariants)', () => {
   it('restricts applications to verified workers on open jobs with deterministic 1-per-job ID', () => {
     expect(rulesText).toMatch(/match \/applications\/\{applicationId\}[\s\S]*?isWorkerUser\(\)/);
     expect(rulesText).toContain("applicationId == incoming().jobId + '_' + request.auth.uid");
-    expect(rulesText).toContain("data.status == 'open'");
+    expect(rulesText).toContain("data.status in ['open', 'matching', 'partially_filled']");
   });
 
   it('scopes conversations and messages strictly to participants, rejects blocked sends, and keeps message text immutable', () => {

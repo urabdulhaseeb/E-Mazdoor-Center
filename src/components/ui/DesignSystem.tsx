@@ -489,8 +489,26 @@ export const EmptyState: React.FC<{
   </div>
 );
 
+function formatReadableToast(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string; path?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        if (/permission/i.test(parsed.error)) {
+          return 'Database permission error. Please try again.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed;
+}
+
 /**
- * Top Toast notification: Charcoal bg, white text, auto-hides after 3 seconds.
+ * Top Toast notification: Charcoal bg, white text, auto-hides after 4 seconds.
  * Portaled to document.body so it always floats cleanly above sheets and sticky headers.
  */
 export const ToastBanner: React.FC<{
@@ -499,18 +517,19 @@ export const ToastBanner: React.FC<{
 }> = ({ message, onDone }) => {
   useEffect(() => {
     if (!message || !onDone) return;
-    const timer = window.setTimeout(onDone, 3000);
+    const timer = window.setTimeout(onDone, 4000);
     return () => window.clearTimeout(timer);
   }, [message, onDone]);
 
   if (!message || typeof document === 'undefined') return null;
+  const readable = formatReadableToast(message);
 
   return createPortal(
     <div
       role="status"
-      className="fixed top-4 inset-x-4 z-[110] max-w-md mx-auto bg-[#292D3A] text-white rounded-[16px] px-4 py-3.5 type-caption font-medium shadow-sheet animate-card-in flex items-center justify-between gap-3"
+      className="fixed top-4 inset-x-4 z-[110] max-w-md mx-auto bg-[#292D3A] text-white rounded-[16px] px-4 py-3.5 type-caption font-medium shadow-sheet animate-card-in flex items-center justify-between gap-3 overflow-hidden"
     >
-      <span className="min-w-0 break-words">{message}</span>
+      <span className="min-w-0 flex-1 break-words line-clamp-3">{readable}</span>
       {onDone && (
         <button
           type="button"

@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -8,14 +9,11 @@ export interface AuthenticatedUser {
   uid: string;
   email?: string;
   emailVerified: boolean;
-  isAdmin: boolean;
 }
 
 export interface AuthedRequest extends Request {
   user?: AuthenticatedUser;
 }
-
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'abdulhaseeb0825@gmail.com').toLowerCase();
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -67,16 +65,108 @@ export function getFirebaseAdminApp() {
   return getApp();
 }
 
+// Cached Google x509 public certs for zero-credential cryptographic Firebase JWT verification
+let cachedCerts: Record<string, string> | null = null;
+let cachedCertsExpiresAt = 0;
+
+async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
+  if (cachedCerts && Date.now() < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Google public keys (${resp.status})`);
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number.parseInt(maxAgeMatch[1], 10) : 3600;
+  cachedCerts = (await resp.json()) as Record<string, string>;
+  cachedCertsExpiresAt = Date.now() + Math.max(300, maxAgeSec) * 1000;
+  return cachedCerts;
+}
+
+function base64UrlDecode(str: string): Buffer {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+async function verifyJwtWithGoogleCerts(token: string): Promise<AuthenticatedUser> {
+  const { projectId } = loadFirebaseConfig();
+  if (!projectId) {
+    throw new Error('Firebase projectId unavailable');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed JWT');
+  }
+  const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported JWT algorithm or missing kid');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.sub || typeof payload.sub !== 'string') {
+    throw new Error('Missing sub claim');
+  }
+  if (payload.aud !== projectId) {
+    throw new Error(`JWT aud mismatch (${payload.aud})`);
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error(`JWT iss mismatch (${payload.iss})`);
+  }
+  // Allow 120s clock skew tolerance
+  if (typeof payload.exp === 'number' && payload.exp + 120 < nowSec) {
+    throw new Error('JWT expired');
+  }
+
+  const certs = await fetchGooglePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Matching Google public cert not found');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  const signature = base64UrlDecode(parts[2]);
+  if (!verifier.verify(certPem, signature)) {
+    throw new Error('JWT cryptographic signature verification failed');
+  }
+
+  return {
+    uid: payload.sub,
+    email: (payload.email || '').toLowerCase(),
+    emailVerified: Boolean(payload.email_verified),
+  };
+}
+
 async function verifyViaIdentityToolkit(token: string): Promise<AuthenticatedUser> {
   const { apiKey } = loadFirebaseConfig();
   if (!apiKey) {
     throw new Error('Firebase web API key unavailable for token lookup');
   }
-  const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken: token }),
-  });
+  const resp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token }),
+    }
+  );
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
     throw new Error(`Identity Toolkit rejected token (${resp.status}): ${errText.slice(0, 160)}`);
@@ -88,40 +178,42 @@ async function verifyViaIdentityToolkit(token: string): Promise<AuthenticatedUse
   if (!u?.localId || u.disabled) {
     throw new Error('User account missing or disabled');
   }
-  const email = (u.email || '').toLowerCase();
-  const emailVerified = Boolean(u.emailVerified);
   return {
     uid: u.localId,
-    email,
-    emailVerified,
-    isAdmin: email === ADMIN_EMAIL && emailVerified,
+    email: (u.email || '').toLowerCase(),
+    emailVerified: Boolean(u.emailVerified),
   };
 }
 
 export async function verifyBearerToken(token: string): Promise<AuthenticatedUser> {
+  // 1. Direct cryptographic RS256 verification against Google's official Firebase public certs
   try {
-    const app = getFirebaseAdminApp();
-    const decoded = await getAuth(app).verifyIdToken(token);
-    const email = (decoded.email || '').toLowerCase();
-    const emailVerified = Boolean(decoded.email_verified);
-    return {
-      uid: decoded.uid,
-      email,
-      emailVerified,
-      isAdmin: email === ADMIN_EMAIL && emailVerified,
-    };
-  } catch (adminErr) {
-    // Authoritative server-side fallback via Firebase Identity Toolkit (no IAM required, immune to local cert/clock skew)
+    return await verifyJwtWithGoogleCerts(token);
+  } catch (certErr) {
+    // 2. Fallback to firebase-admin verifyIdToken
     try {
-      return await verifyViaIdentityToolkit(token);
-    } catch (lookupErr) {
-      console.error(
-        'Both verifyIdToken and accounts:lookup failed:',
-        adminErr instanceof Error ? adminErr.message : adminErr,
-        '|',
-        lookupErr instanceof Error ? lookupErr.message : lookupErr
-      );
-      throw adminErr;
+      const app = getFirebaseAdminApp();
+      const decoded = await getAuth(app).verifyIdToken(token);
+      return {
+        uid: decoded.uid,
+        email: (decoded.email || '').toLowerCase(),
+        emailVerified: Boolean(decoded.email_verified),
+      };
+    } catch (adminErr) {
+      // 3. Fallback to Identity Toolkit accounts:lookup
+      try {
+        return await verifyViaIdentityToolkit(token);
+      } catch (lookupErr) {
+        console.error(
+          'Token verification failed across all verifiers:',
+          certErr instanceof Error ? certErr.message : certErr,
+          '|',
+          adminErr instanceof Error ? adminErr.message : adminErr,
+          '|',
+          lookupErr instanceof Error ? lookupErr.message : lookupErr
+        );
+        throw certErr;
+      }
     }
   }
 }
@@ -153,17 +245,6 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
       messageUr: 'آپ کا سیشن ختم ہو گیا ہے، براہ کرم دوبارہ لاگ ان کریں۔',
     });
   }
-}
-
-export function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
-  if (!req.user?.isAdmin) {
-    res.status(403).json({
-      error: 'Admin access required',
-      messageUr: 'یہ صفحہ صرف ایڈمن کے لیے ہے۔',
-    });
-    return;
-  }
-  next();
 }
 
 // Per-user sliding window rate limiter for AI agent endpoints

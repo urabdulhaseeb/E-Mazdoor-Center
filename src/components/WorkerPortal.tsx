@@ -8,11 +8,11 @@ import {
   CheckCircle2,
   ClipboardList,
   Compass,
+  Edit3,
   Home,
   Inbox,
   MapPin,
   MessageCircle,
-  Mic,
   Minus,
   Navigation,
   Phone,
@@ -25,7 +25,6 @@ import {
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import { apiFetch } from '../lib/api.ts';
 import {
   markNotificationRead,
   saveWorkerProfileAndDirectory,
@@ -53,7 +52,6 @@ import type {
   SavedJobDoc,
 } from '../../shared/types.ts';
 import { SpeakButton } from './SpeakButton.tsx';
-import { type TranscriptLine, VoiceConsole } from './VoiceConsole.tsx';
 import { NegotiationView } from './NegotiationView.tsx';
 import { RatingDisputeModal } from './RatingDisputeModal.tsx';
 import { ExploreFeed } from './marketplace/ExploreFeed.tsx';
@@ -68,6 +66,7 @@ import {
   ToastBanner,
   triggerHaptic,
 } from './ui/DesignSystem.tsx';
+import { VoiceInput } from './ui/VoiceField.tsx';
 
 type WorkerTab =
   | 'home'
@@ -112,8 +111,8 @@ export const WorkerPortal: React.FC = () => {
   const [activeOffer, setActiveOffer] = useState<OfferDoc | null>(null);
   const [modalState, setModalState] = useState<{ mode: 'rating' | 'dispute'; deal: DealDoc } | null>(null);
 
-  // Onboarding / Profile editor state (unchanged)
-  const [showTapForm, setShowTapForm] = useState(false);
+  // Profile setup / editor state
+  const [openedProfileEditor, setOpenedProfileEditor] = useState(false);
   const [draft, setDraft] = useState<WorkerDraft>({
     displayName: workerProfile?.displayName || userDoc?.name || '',
     skills: workerProfile?.skills || [],
@@ -124,18 +123,10 @@ export const WorkerPortal: React.FC = () => {
     wageMax: workerProfile?.wageMax,
     availability: workerProfile?.availability || ['daily'],
   });
-  const [onboardingTranscripts, setOnboardingTranscripts] = useState<TranscriptLine[]>([]);
-  const [onboardingPromptUr, setOnboardingPromptUr] = useState(
-    `السلام علیکم ${userDoc?.name || ''}! اپنا پروفائل بنانے کے لیے بولیں: آپ کیا کام کرتے ہیں (مثلاً راج مستری، پینٹر، بجلی والا)، کتنے سال کا تجربہ ہے، کس علاقے میں رہتے ہیں، اور روزانہ دیہاڑی کتنی لیتے ہیں؟`
-  );
-  const [onboardingPromptEn, setOnboardingPromptEn] = useState(
-    `Assalam-o-Alaikum ${userDoc?.name || ''}! Speak to build your profile: your skills (e.g. mason, painter, electrician), years of experience, area/city, and expected daily wage.`
-  );
-  const [agentBusy, setAgentBusy] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [feedback, setFeedback] = useState('');
 
-  // Keep draft synced if workerProfile loads later (unchanged)
+  // Keep draft synced if workerProfile loads later
   useEffect(() => {
     if (workerProfile) {
       setDraft({
@@ -148,7 +139,7 @@ export const WorkerPortal: React.FC = () => {
         wageMax: workerProfile.wageMax,
         availability: workerProfile.availability,
       });
-      if (tab === 'onboarding' && onboardingTranscripts.length === 0) {
+      if (tab === 'onboarding' && !openedProfileEditor) {
         setTab('home');
       }
     }
@@ -265,66 +256,19 @@ export const WorkerPortal: React.FC = () => {
         noShows: workerProfile?.noShows || 0,
         isAvailable: workerProfile?.isAvailable ?? true,
         flagged: workerProfile?.flagged || false,
-        introTranscript: onboardingTranscripts
-          .filter((l) => l.speaker === 'user')
-          .map((l) => l.textUr)
-          .join(' ')
-          .slice(0, 480),
+        introTranscript: workerProfile?.introTranscript || '',
       });
       triggerHaptic([24, 30, 36]);
       const savedUr = 'شاباش! آپ کی پروفائل محفوظ ہو گئی ہے۔ اب آپ کو کام کے آفرز مل سکیں گے۔';
       const savedEn = 'Your worker profile is saved! You can now receive matched job offers.';
       speakText(language === 'ur' ? savedUr : savedEn, language);
       setFeedback(language === 'ur' ? savedUr : savedEn);
+      setOpenedProfileEditor(false);
       setTab('home');
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Failed to save profile');
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleOnboardingUtterance = async (text: string) => {
-    setAgentBusy(true);
-    setFeedback('');
-    setOnboardingTranscripts((prev) => [
-      ...prev,
-      { id: `u_${Date.now()}`, speaker: 'user', textUr: text, textEn: text },
-    ]);
-
-    try {
-      const res = await apiFetch<{
-        draft: WorkerDraft;
-        missingFields: string[];
-        readyForConfirmation: boolean;
-        confirmed: boolean;
-        replyUr: string;
-        replyEn: string;
-      }>('/api/agents/onboarding', {
-        method: 'POST',
-        body: JSON.stringify({
-          transcript: text,
-          currentDraft: draft,
-          workerName: userDoc!.name,
-          language,
-        }),
-      });
-
-      setDraft(res.draft);
-      setOnboardingPromptUr(res.replyUr);
-      setOnboardingPromptEn(res.replyEn);
-      setOnboardingTranscripts((prev) => [
-        ...prev,
-        { id: `a_${Date.now()}`, speaker: 'agent', textUr: res.replyUr, textEn: res.replyEn },
-      ]);
-
-      if (res.confirmed) {
-        await persistDraftToFirestore(res.draft);
-      }
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Voice agent error');
-    } finally {
-      setAgentBusy(false);
     }
   };
 
@@ -341,7 +285,6 @@ export const WorkerPortal: React.FC = () => {
   const completedDeals = deals.filter((d) => d.status === 'completed' || d.status === 'disputed');
   const BackArrow = language === 'ur' ? ArrowRight : ArrowLeft;
   const cityAreas = PAKISTAN_AREAS.filter((a) => a.city === (draft.city || 'Karachi'));
-  const draftReadyToSave = Boolean(draft.skills.length > 0 && draft.area && draft.wageMin);
 
   const allApplications = [...applications, ...localDemoApps.filter((d) => !applications.some((a) => a.id === d.id))];
   const allConversations = [...conversations, ...localDemoConvs.filter((d) => !conversations.some((c) => c.id === d.id))];
@@ -362,8 +305,8 @@ export const WorkerPortal: React.FC = () => {
             : 'Messages'
           : tab === 'onboarding'
             ? language === 'ur'
-              ? 'آواز سے پروفائل'
-              : 'Voice Profile'
+              ? 'پروفائل سیٹ اپ'
+              : 'Worker Profile Setup'
             : tab === 'offers'
               ? t('myOffers', language)
               : tab === 'negotiation'
@@ -398,8 +341,8 @@ export const WorkerPortal: React.FC = () => {
                 ? `${workerProfile?.displayName || userDoc?.name} کی پروفائل۔`
                 : `Profile for ${workerProfile?.displayName || userDoc?.name}.`
               : language === 'ur'
-                ? onboardingPromptUr
-                : onboardingPromptEn;
+                ? 'اپنی مہارتیں منتخب کریں اور ہر خانے میں مائیک دبا کر بولیں یا ٹائپ کریں۔'
+                : 'Select your skills and tap the mic on any field to speak or type your details.';
 
   return (
     <div className="max-w-3xl mx-auto px-5 pt-2 pb-28 space-y-6">
@@ -434,8 +377,8 @@ export const WorkerPortal: React.FC = () => {
                 {workerProfile
                   ? `${workerProfile.skills.map((s) => getSkillLabel(s, language)).join(' · ')} · ${workerProfile.area}`
                   : language === 'ur'
-                    ? 'نیچے مائیک دبا کر اپنی پروفائل بنائیں'
-                    : 'Tap Speak below to set up your profile'}
+                    ? 'کام شروع کرنے کے لیے اپنی پروفائل مکمل کریں'
+                    : 'Complete your profile below to get job offers'}
               </p>
             </div>
             <SpeakButton
@@ -533,32 +476,48 @@ export const WorkerPortal: React.FC = () => {
             </div>
           ))}
 
-          {/* HERO 96px MIC STAGE ("Boliye") */}
-          <div className="bg-white rounded-[28px] py-8 px-5 flex flex-col items-center justify-center gap-4 text-center">
-            <Soundbars mode="idle" tone="ocean" size="sm" />
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic(20);
-                setTab('onboarding');
-              }}
-              aria-label={t('speak', language)}
-              className="w-24 h-24 rounded-full bg-[#3B1EFF] text-white flex items-center justify-center active:scale-[0.96] transition-transform"
-            >
-              <Mic className="w-10 h-10" strokeWidth={2} />
-            </button>
-            <div className="space-y-0.5">
-              <div className="type-heading text-[#292D3A]">{t('speak', language)}</div>
+          {/* Profile Quick Action Card (replaces legacy separate voice call console) */}
+          <div className="bg-white rounded-[24px] p-5 flex items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="type-heading text-[#292D3A]">
+                {workerProfile
+                  ? language === 'ur'
+                    ? 'آپ کی مزدور پروفائل تیار ہے'
+                    : 'Your Worker Profile'
+                  : language === 'ur'
+                    ? 'مزدور پروفائل مکمل کریں'
+                    : 'Set Up Your Profile'}
+              </div>
               <p className="type-caption text-[#292D3A]/65">
                 {workerProfile
                   ? language === 'ur'
-                    ? 'آواز سے پروفائل اپڈیٹ کریں'
-                    : 'Update your profile by voice'
+                    ? `${formatWage(workerProfile.wageMin, language)} – ${formatWage(workerProfile.wageMax, language)} · ${workerProfile.experienceYears} سال تجربہ`
+                    : `${formatWage(workerProfile.wageMin, language)} – ${formatWage(workerProfile.wageMax, language)} · ${workerProfile.experienceYears} yrs exp`
                   : language === 'ur'
-                    ? 'بول کر اپنی پروفائل بنائیں'
-                    : 'Build your profile by voice'}
+                    ? 'ہر خانے میں مائیک دبا کر بولیں یا ٹائپ کریں'
+                    : 'Fill your skills, area & wage using voice or tap'}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(18);
+                setOpenedProfileEditor(true);
+                setTab('onboarding');
+              }}
+              className="min-h-[48px] px-4 rounded-[14px] bg-[#D7E8FA] text-[#3B1EFF] type-caption font-medium inline-flex items-center gap-1.5 shrink-0 active:scale-[0.98]"
+            >
+              <Edit3 className="w-4 h-4" strokeWidth={2} />
+              <span>
+                {workerProfile
+                  ? language === 'ur'
+                    ? 'تبدیل کریں'
+                    : 'Edit'
+                  : language === 'ur'
+                    ? 'بنائیں'
+                    : 'Setup'}
+              </span>
+            </button>
           </div>
 
           {/* 3 Clean Navigation Tiles: Mere Offers, Meri Jobs, Meri Profile */}
@@ -614,7 +573,7 @@ export const WorkerPortal: React.FC = () => {
         </div>
       )}
 
-      {/* ================= 2. VOICE ONBOARDING + TAP FALLBACK ================= */}
+      {/* ================= 2. UNIFIED PROFILE FORM (INLINE VOICE ON EVERY FIELD) ================= */}
       {tab === 'onboarding' && (
         <div className="space-y-5 animate-card-in">
           {/* Progress Dots */}
@@ -633,358 +592,244 @@ export const WorkerPortal: React.FC = () => {
             ))}
           </div>
 
-          {/* Mode Toggle: Voice vs Tap Form */}
-          <div className="bg-white rounded-full p-1 grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() => setShowTapForm(false)}
-              className={`min-h-[48px] rounded-full type-caption font-medium transition-all ${
-                !showTapForm ? 'bg-[#3B1EFF] text-white' : 'text-[#292D3A]/65'
-              }`}
-            >
-              {language === 'ur' ? 'آواز سے بنائیں' : 'Voice Setup'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTapForm(true)}
-              className={`min-h-[48px] rounded-full type-caption font-medium transition-all ${
-                showTapForm ? 'bg-[#3B1EFF] text-white' : 'text-[#292D3A]/65'
-              }`}
-            >
-              {language === 'ur' ? 'بٹن فارم' : 'Tap Form'}
-            </button>
-          </div>
+          <div className="bg-white rounded-[20px] p-5 space-y-6">
+            <VoiceInput
+              id="worker-profile-name"
+              label={language === 'ur' ? 'آپ کا نام' : 'Your Name'}
+              promptText={language === 'ur' ? 'اپنا نام بولیں یا لکھیں' : 'Speak or enter your name'}
+              value={draft.displayName || ''}
+              onChange={(v) => setDraft((p) => ({ ...p, displayName: v }))}
+              language={language}
+              placeholder={language === 'ur' ? 'مثلاً محمد طارق' : 'e.g. Muhammad Tariq'}
+            />
 
-          {!showTapForm ? (
-            <>
-              <VoiceConsole
-                mode="onboarding"
-                language={language}
-                promptUr={onboardingPromptUr}
-                promptEn={onboardingPromptEn}
-                transcripts={onboardingTranscripts}
-                busy={agentBusy || savingProfile}
-                onOpenFallback={() => setShowTapForm(true)}
-                quickReplies={[
-                  {
-                    labelUr: 'راج مستری، 6 سال، گلشن، 3200 روپے',
-                    labelEn: 'Mason, 6 yrs, Gulshan, PKR 3,200',
-                    text: 'Main rajmistri hoon, 6 saal ka tajurba hai, Gulshan-e-Iqbal Karachi mein rehta hoon, rozana 3200 se 3800 rupay leta hoon, rozana kaam ke liye available hoon.',
-                  },
-                  {
-                    labelUr: 'نہیں، 4 سال نہیں، 6 سال',
-                    labelEn: 'No, 6 years not 4',
-                    text: 'Nahi, 4 saal nahi, 6 saal tajurba hai',
-                  },
-                  {
-                    labelUr: 'ہاں، ٹھیک ہے',
-                    labelEn: 'Yes, save profile',
-                    text: 'Haan, theek hai, save kar dein',
-                  },
-                ]}
-                onUtterance={handleOnboardingUtterance}
-              />
-
-              {/* Live Summary Chip List + Clean Read-Back Confirmation Card */}
-              <div className="bg-white rounded-[20px] p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="type-heading text-[#292D3A]">
-                    {language === 'ur' ? 'آپ کی پروفائل' : 'Your Profile Summary'}
-                  </h3>
-                  {draftReadyToSave && <StatusChip status="confirmed" language={language} />}
-                </div>
-
-                {/* Live Chips filling in as answers are understood */}
-                <div className="flex flex-wrap gap-2">
-                  {draft.skills.map((s) => (
-                    <span
-                      key={s}
-                      className="px-3.5 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium"
-                    >
-                      {getSkillLabel(s, language)}
-                    </span>
-                  ))}
-                  {draft.experienceYears !== undefined && (
-                    <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium tabular-nums">
-                      {draft.experienceYears} {language === 'ur' ? 'سال تجربہ' : 'yrs exp'}
-                    </span>
-                  )}
-                  {draft.area && (
-                    <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium">
-                      {draft.area}, {draft.city}
-                    </span>
-                  )}
-                  {draft.wageMin && (
-                    <span className="px-3.5 py-1.5 rounded-full bg-[#5DF9C0] text-[#292D3A] type-caption font-medium tabular-nums">
-                      {formatWage(draft.wageMin, language)} – {formatWage(draft.wageMax || draft.wageMin + 500, language)}
-                    </span>
-                  )}
-                  {draft.skills.length === 0 && !draft.area && !draft.wageMin && (
-                    <span className="type-caption text-[#292D3A]/65">
-                      {language === 'ur'
-                        ? 'جیسے آپ بولیں گے، تفصیل یہاں خود بخود بھرے گی۔'
-                        : 'Your details will fill in here as you speak.'}
-                    </span>
-                  )}
-                </div>
-
-                {draftReadyToSave && (
-                  <div className="grid grid-cols-2 gap-3 pt-2">
+            <div className="space-y-3">
+              <label className="block type-heading text-[#292D3A]">
+                {language === 'ur' ? '1. ہنر چنیں' : '1. Select Skills'}
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {SKILL_TAXONOMY.map((sk) => {
+                  const selected = draft.skills.includes(sk.id);
+                  return (
                     <button
-                      type="button"
-                      disabled={savingProfile}
-                      onClick={() => void persistDraftToFirestore(draft)}
-                      className="min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-50"
-                    >
-                      {savingProfile ? (
-                        <Soundbars mode="loading" tone="charcoal" size="sm" />
-                      ) : (
-                        <Check className="w-5 h-5" strokeWidth={2} />
-                      )}
-                      <span>{language === 'ur' ? 'ٹھیک ہے' : 'Theek hai'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowTapForm(true)}
-                      className="min-h-[64px] rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-body font-medium active:scale-[0.98] transition-transform"
-                    >
-                      {language === 'ur' ? 'بدلیں' : 'Edit'}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : (
-            /* Tap-Based Fallback Form */
-            <div className="bg-white rounded-[20px] p-5 space-y-6">
-              <div className="space-y-3">
-                <label className="block type-heading text-[#292D3A]">
-                  {language === 'ur' ? '1. ہنر چنیں' : '1. Select Skills'}
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {SKILL_TAXONOMY.map((sk) => {
-                    const selected = draft.skills.includes(sk.id);
-                    return (
-                      <button
-                        key={sk.id}
-                        type="button"
-                        onClick={() =>
-                          setDraft((prev) => ({
-                            ...prev,
-                            skills: selected ? prev.skills.filter((s) => s !== sk.id) : [...prev.skills, sk.id],
-                          }))
-                        }
-                        className={`min-h-[64px] p-3 rounded-[16px] type-caption font-medium flex flex-col items-center justify-center gap-1.5 active:scale-[0.98] transition-all ${
-                          selected
-                            ? 'bg-[#3B1EFF] text-white'
-                            : 'bg-[#D7E8FA]/45 text-[#292D3A]'
-                        }`}
-                      >
-                        <Wrench className="w-4 h-4" strokeWidth={2} />
-                        <span className="text-center leading-tight">
-                          {language === 'ur' ? sk.labelUr : sk.labelEn}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Experience stepper */}
-              <div className="space-y-2">
-                <label className="block type-heading text-[#292D3A]">
-                  {language === 'ur' ? '2. تجربہ (سال)' : '2. Experience (Years)'}
-                </label>
-                <div className="flex items-center justify-between gap-3 bg-[#D7E8FA]/45 rounded-[16px] p-3">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft((p) => ({ ...p, experienceYears: Math.max(0, (p.experienceYears ?? 2) - 1) }))
-                    }
-                    className="min-h-[56px] min-w-[56px] rounded-[16px] bg-white border border-[#292D3A]/10 flex items-center justify-center active:scale-[0.98]"
-                    aria-label="Decrease experience"
-                  >
-                    <Minus className="w-5 h-5" strokeWidth={2} />
-                  </button>
-                  <span className="type-title text-[#292D3A] tabular-nums">{draft.experienceYears ?? 2}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft((p) => ({ ...p, experienceYears: Math.min(45, (p.experienceYears ?? 2) + 1) }))
-                    }
-                    className="min-h-[56px] min-w-[56px] rounded-[16px] bg-white border border-[#292D3A]/10 flex items-center justify-center active:scale-[0.98]"
-                    aria-label="Increase experience"
-                  >
-                    <Plus className="w-5 h-5" strokeWidth={2} />
-                  </button>
-                </div>
-              </div>
-
-              {/* City & Area */}
-              <div className="space-y-3">
-                <label className="block type-heading text-[#292D3A]">
-                  {language === 'ur' ? '3. شہر اور علاقہ' : '3. City & Area'}
-                </label>
-                <div className="grid grid-cols-2 gap-3">
-                  {CITIES.map((c) => (
-                    <button
-                      key={c}
+                      key={sk.id}
                       type="button"
                       onClick={() =>
-                        setDraft((p) => ({
-                          ...p,
-                          city: c,
-                          area: PAKISTAN_AREAS.find((a) => a.city === c)?.area || '',
+                        setDraft((prev) => ({
+                          ...prev,
+                          skills: selected ? prev.skills.filter((s) => s !== sk.id) : [...prev.skills, sk.id],
                         }))
                       }
-                      className={`min-h-[56px] rounded-[16px] type-body font-medium transition-all ${
-                        draft.city === c
-                          ? 'bg-[#3B1EFF] text-white'
-                          : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                      className={`min-h-[64px] p-3 rounded-[16px] type-caption font-medium flex flex-col items-center justify-center gap-1.5 active:scale-[0.98] transition-all ${
+                        selected ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
                       }`}
                     >
-                      {c}
+                      <Wrench className="w-4 h-4" strokeWidth={2} />
+                      <span className="text-center leading-tight">
+                        {language === 'ur' ? sk.labelUr : sk.labelEn}
+                      </span>
                     </button>
-                  ))}
-                </div>
-                <select
-                  value={draft.area || ''}
-                  onChange={(e) => setDraft((p) => ({ ...p, area: e.target.value }))}
-                  className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Experience with inline Voice + Stepper */}
+            <div className="space-y-2.5">
+              <label className="block type-heading text-[#292D3A]">
+                {language === 'ur' ? '2. تجربہ (سال)' : '2. Experience (Years)'}
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((p) => ({ ...p, experienceYears: Math.max(0, (p.experienceYears ?? 2) - 1) }))
+                  }
+                  className="min-h-[56px] min-w-[56px] rounded-[16px] bg-white border border-[#292D3A]/15 flex items-center justify-center active:scale-[0.98] shrink-0"
+                  aria-label="Decrease experience"
                 >
-                  <option value="">{language === 'ur' ? 'علاقہ منتخب کریں' : 'Select Area'}</option>
-                  {cityAreas.map((a) => (
-                    <option key={a.area} value={a.area}>
-                      {language === 'ur' ? `${a.areaUr} (${a.area})` : a.area}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Daily Wage Range steppers */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <label className="type-caption font-medium text-[#292D3A]">
-                    {language === 'ur' ? 'کم از کم دیہاڑی (خفیہ)' : 'Minimum Wage (Private)'}
-                  </label>
-                  <div className="flex items-center justify-between gap-2 bg-[#D7E8FA]/45 rounded-[16px] p-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setDraft((p) => ({ ...p, wageMin: Math.max(800, (p.wageMin || 2500) - 100) }))}
-                      className="min-h-[56px] min-w-[56px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
-                      aria-label="Decrease minimum wage"
-                    >
-                      <Minus className="w-4 h-4" strokeWidth={2} />
-                    </button>
-                    <span className="type-heading text-[#292D3A] tabular-nums">
-                      {formatWage(draft.wageMin || 2500, language)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setDraft((p) => ({ ...p, wageMin: Math.min(20000, (p.wageMin || 2500) + 100) }))}
-                      className="min-h-[56px] min-w-[56px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
-                      aria-label="Increase minimum wage"
-                    >
-                      <Plus className="w-4 h-4" strokeWidth={2} />
-                    </button>
-                  </div>
+                  <Minus className="w-5 h-5" strokeWidth={2} />
+                </button>
+                <div className="flex-1 min-w-0">
+                  <VoiceInput
+                    id="worker-profile-exp"
+                    voiceMode="number"
+                    dir="ltr"
+                    value={draft.experienceYears !== undefined ? String(draft.experienceYears) : '2'}
+                    onChange={(v) => {
+                      const digits = v.replace(/[^\d]/g, '');
+                      setDraft((p) => ({
+                        ...p,
+                        experienceYears: digits ? Math.min(45, Number(digits)) : 0,
+                      }));
+                    }}
+                    language={language}
+                    promptText={language === 'ur' ? 'اپنے تجربے کے سال بولیں یا لکھیں' : 'Speak or enter years of experience'}
+                    placeholder="5"
+                  />
                 </div>
-                <div className="space-y-2">
-                  <label className="type-caption font-medium text-[#292D3A]">
-                    {language === 'ur' ? 'متوقع زیادہ دیہاڑی' : 'Target Wage'}
-                  </label>
-                  <div className="flex items-center justify-between gap-2 bg-[#D7E8FA]/45 rounded-[16px] p-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraft((p) => ({
-                          ...p,
-                          wageMax: Math.max(p.wageMin || 2500, (p.wageMax || 3200) - 100),
-                        }))
-                      }
-                      className="min-h-[56px] min-w-[56px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
-                      aria-label="Decrease target wage"
-                    >
-                      <Minus className="w-4 h-4" strokeWidth={2} />
-                    </button>
-                    <span className="type-heading text-[#292D3A] tabular-nums">
-                      {formatWage(Math.max(draft.wageMin || 2500, draft.wageMax || 3200), language)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraft((p) => ({ ...p, wageMax: Math.min(25000, (p.wageMax || 3200) + 100) }))
-                      }
-                      className="min-h-[56px] min-w-[56px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
-                      aria-label="Increase target wage"
-                    >
-                      <Plus className="w-4 h-4" strokeWidth={2} />
-                    </button>
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((p) => ({ ...p, experienceYears: Math.min(45, (p.experienceYears ?? 2) + 1) }))
+                  }
+                  className="min-h-[56px] min-w-[56px] rounded-[16px] bg-white border border-[#292D3A]/15 flex items-center justify-center active:scale-[0.98] shrink-0"
+                  aria-label="Increase experience"
+                >
+                  <Plus className="w-5 h-5" strokeWidth={2} />
+                </button>
               </div>
+            </div>
 
-              {/* Available Days */}
-              <div className="space-y-3">
-                <label className="block type-heading text-[#292D3A]">
-                  {language === 'ur' ? '4. دستیاب دن' : '4. Available Days'}
-                </label>
-                <div className="flex flex-wrap gap-2">
+            {/* City & Area (Voice + quick dropdown) */}
+            <div className="space-y-3">
+              <label className="block type-heading text-[#292D3A]">
+                {language === 'ur' ? '3. شہر اور علاقہ' : '3. City & Area'}
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                {CITIES.map((c) => (
                   <button
+                    key={c}
                     type="button"
-                    onClick={() => setDraft((p) => ({ ...p, availability: ['daily'] }))}
-                    className={`min-h-[48px] px-4 rounded-full type-caption font-medium transition-all ${
-                      draft.availability.includes('daily')
-                        ? 'bg-[#3B1EFF] text-white'
-                        : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                    onClick={() =>
+                      setDraft((p) => ({
+                        ...p,
+                        city: c,
+                        area: PAKISTAN_AREAS.find((a) => a.city === c)?.area || '',
+                      }))
+                    }
+                    className={`min-h-[56px] rounded-[16px] type-body font-medium transition-all ${
+                      draft.city === c ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
                     }`}
                   >
-                    {language === 'ur' ? 'روزانہ' : 'Daily'}
+                    {c}
                   </button>
-                  {WEEKDAYS.map((day) => {
-                    const active = draft.availability.includes(day);
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() =>
-                          setDraft((p) => {
-                            const cleaned = p.availability.filter((d) => d !== 'daily');
-                            return {
-                              ...p,
-                              availability: active ? cleaned.filter((d) => d !== day) : [...cleaned, day],
-                            };
-                          })
-                        }
-                        className={`min-h-[48px] px-4 rounded-full type-caption font-medium transition-all ${
-                          active ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
-                        }`}
-                      >
-                        {day}
-                      </button>
-                    );
-                  })}
-                </div>
+                ))}
               </div>
-
-              <button
-                type="button"
-                disabled={savingProfile}
-                onClick={() =>
-                  void persistDraftToFirestore({
-                    ...draft,
-                    wageMin: draft.wageMin || 2500,
-                    wageMax: Math.max(draft.wageMin || 2500, draft.wageMax || 3200),
-                    experienceYears: draft.experienceYears ?? 2,
-                    area: draft.area || cityAreas[0]?.area || 'Gulshan-e-Iqbal',
-                  })
-                }
-                className="w-full min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium active:scale-[0.98] transition-transform"
+              <VoiceInput
+                id="worker-profile-area"
+                label={language === 'ur' ? 'علاقہ بولیں یا لکھیں' : 'Area (speak or type)'}
+                promptText={language === 'ur' ? 'اپنے علاقے کا نام بولیں یا لکھیں' : 'Speak or type your neighborhood'}
+                value={draft.area || ''}
+                onChange={(v) => setDraft((p) => ({ ...p, area: v }))}
+                language={language}
+                placeholder={language === 'ur' ? 'مثلاً گلشن اقبال' : 'e.g. Gulshan-e-Iqbal'}
+              />
+              <select
+                value={cityAreas.some((a) => a.area === draft.area) ? draft.area : ''}
+                onChange={(e) => {
+                  if (e.target.value) setDraft((p) => ({ ...p, area: e.target.value }));
+                }}
+                className="w-full min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
               >
-                {language === 'ur' ? 'پروفائل محفوظ کریں' : 'Save Worker Profile'}
-              </button>
+                <option value="">{language === 'ur' ? 'یا فہرست سے علاقہ چنیں' : 'Or pick from area list'}</option>
+                {cityAreas.map((a) => (
+                  <option key={a.area} value={a.area}>
+                    {language === 'ur' ? `${a.areaUr} (${a.area})` : a.area}
+                  </option>
+                ))}
+              </select>
             </div>
-          )}
+
+            {/* Daily Wage Range with Inline Voice */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <VoiceInput
+                id="worker-wage-min"
+                label={language === 'ur' ? 'کم از کم دیہاڑی (خفیہ)' : 'Minimum Wage (Private)'}
+                promptText={language === 'ur' ? 'اپنی کم از کم روزانہ دیہاڑی روپے میں بولیں یا لکھیں' : 'Speak or enter your minimum daily wage'}
+                voiceMode="number"
+                dir="ltr"
+                value={draft.wageMin ? String(draft.wageMin) : '2500'}
+                onChange={(v) => {
+                  const digits = v.replace(/[^\d]/g, '');
+                  setDraft((p) => ({ ...p, wageMin: digits ? Math.min(25000, Number(digits)) : 0 }));
+                }}
+                language={language}
+                placeholder="2500"
+              />
+              <VoiceInput
+                id="worker-wage-max"
+                label={language === 'ur' ? 'متوقع زیادہ دیہاڑی' : 'Target Daily Wage'}
+                promptText={language === 'ur' ? 'اپنی متوقع زیادہ دیہاڑی روپے میں بولیں یا لکھیں' : 'Speak or enter your target daily wage'}
+                voiceMode="number"
+                dir="ltr"
+                value={draft.wageMax ? String(draft.wageMax) : '3200'}
+                onChange={(v) => {
+                  const digits = v.replace(/[^\d]/g, '');
+                  setDraft((p) => ({ ...p, wageMax: digits ? Math.min(30000, Number(digits)) : 0 }));
+                }}
+                language={language}
+                placeholder="3200"
+              />
+            </div>
+
+            {/* Available Days */}
+            <div className="space-y-3">
+              <label className="block type-heading text-[#292D3A]">
+                {language === 'ur' ? '4. دستیاب دن' : '4. Available Days'}
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraft((p) => ({ ...p, availability: ['daily'] }))}
+                  className={`min-h-[48px] px-4 rounded-full type-caption font-medium transition-all ${
+                    draft.availability.includes('daily')
+                      ? 'bg-[#3B1EFF] text-white'
+                      : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                  }`}
+                >
+                  {language === 'ur' ? 'روزانہ' : 'Daily'}
+                </button>
+                {WEEKDAYS.map((day) => {
+                  const active = draft.availability.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => {
+                          const cleaned = p.availability.filter((d) => d !== 'daily');
+                          return {
+                            ...p,
+                            availability: active ? cleaned.filter((d) => d !== day) : [...cleaned, day],
+                          };
+                        })
+                      }
+                      className={`min-h-[48px] px-4 rounded-full type-caption font-medium transition-all ${
+                        active ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={savingProfile}
+              onClick={() => {
+                const minW = Math.max(500, draft.wageMin || 2500);
+                const maxW = Math.max(minW, draft.wageMax || 3200);
+                void persistDraftToFirestore({
+                  ...draft,
+                  wageMin: minW,
+                  wageMax: maxW,
+                  experienceYears: draft.experienceYears ?? 2,
+                  area: (draft.area || '').trim() || cityAreas[0]?.area || 'Gulshan-e-Iqbal',
+                });
+              }}
+              className="w-full min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-50"
+            >
+              {savingProfile ? (
+                <Soundbars mode="loading" tone="charcoal" size="sm" />
+              ) : (
+                <Check className="w-5 h-5" strokeWidth={2.2} />
+              )}
+              <span>{language === 'ur' ? 'پروفائل محفوظ کریں' : 'Save Worker Profile'}</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1000,7 +845,10 @@ export const WorkerPortal: React.FC = () => {
                   : 'When a contractor invites you to a matching job, it will appear right here.'
               }
               actionLabel={language === 'ur' ? 'پروفائل اپڈیٹ کریں' : 'Update Profile'}
-              onAction={() => setTab('onboarding')}
+              onAction={() => {
+                setOpenedProfileEditor(true);
+                setTab('onboarding');
+              }}
             />
           ) : (
             offers.map((offer) => {
@@ -1303,11 +1151,14 @@ export const WorkerPortal: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setTab('onboarding')}
+            onClick={() => {
+              setOpenedProfileEditor(true);
+              setTab('onboarding');
+            }}
             className="w-full min-h-[64px] rounded-[16px] bg-[#3B1EFF] text-white type-body font-medium flex items-center justify-center gap-2.5 active:scale-[0.98] transition-transform"
           >
-            <Mic className="w-5 h-5" strokeWidth={2} />
-            <span>{language === 'ur' ? 'آواز سے تبدیل کریں' : 'Edit by voice'}</span>
+            <Edit3 className="w-5 h-5" strokeWidth={2} />
+            <span>{language === 'ur' ? 'پروفائل تبدیل کریں' : 'Edit Profile'}</span>
           </button>
         </div>
       )}

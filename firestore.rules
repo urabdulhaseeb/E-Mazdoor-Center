@@ -528,13 +528,13 @@ service cloud.firestore {
     // 5. jobs (Open listings readable by signed-in users for Explore; drafts/hidden/closed scoped to owner/invited/admin)
     match /jobs/{jobId} {
       allow get: if isValidId(jobId) && isSignedIn() && (
-        resource.data.status == 'open' ||
+        resource.data.status in ['open', 'matching', 'partially_filled'] ||
         resource.data.contractorId == request.auth.uid ||
         request.auth.uid in resource.data.invitedWorkerIds ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
-        resource.data.status == 'open' ||
+        resource.data.status in ['open', 'matching', 'partially_filled'] ||
         resource.data.contractorId == request.auth.uid ||
         request.auth.uid in resource.data.invitedWorkerIds ||
         isAdmin()
@@ -577,18 +577,18 @@ service cloud.firestore {
           incoming().filledCount == existing().filledCount + 1 &&
           incoming().updatedAt == request.time
         ) ||
-        // Tier 2b: Signed-in worker increments viewsCount on an open listing (+1 only)
+        // Tier 2b: Signed-in worker increments viewsCount on an open/active listing (+1 only)
         (
-          existing().status == 'open' &&
+          existing().status in ['open', 'matching', 'partially_filled'] &&
           incoming().contractorId == existing().contractorId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
           incoming().viewsCount == (('viewsCount' in existing() ? existing().viewsCount : 0) + 1) &&
           incoming().updatedAt == request.time
         ) ||
-        // Tier 2c: Signed-in worker adjusts interestedCount by +1 or -1 on an open listing
+        // Tier 2c: Signed-in worker adjusts interestedCount by +1 or -1 on an open/active listing
         (
-          existing().status == 'open' &&
+          existing().status in ['open', 'matching', 'partially_filled'] &&
           incoming().contractorId == existing().contractorId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['interestedCount', 'updatedAt']) &&
@@ -608,7 +608,7 @@ service cloud.firestore {
           (
             exists(/databases/$(database)/documents/jobs/$(jobId)) &&
             (
-              get(/databases/$(database)/documents/jobs/$(jobId)).data.status == 'open' ||
+              get(/databases/$(database)/documents/jobs/$(jobId)).data.status in ['open', 'matching', 'partially_filled'] ||
               get(/databases/$(database)/documents/jobs/$(jobId)).data.contractorId == request.auth.uid
             )
           )
@@ -646,6 +646,7 @@ service cloud.firestore {
     // 6. applications (1 per worker per job; worker creates/withdraws, contractor shortlists/declines/offers)
     match /applications/{applicationId} {
       allow get: if isValidId(applicationId) && isSignedIn() && (
+        resource == null ||
         resource.data.workerId == request.auth.uid ||
         resource.data.contractorId == request.auth.uid ||
         isAdmin()
@@ -665,7 +666,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
-          get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.status == 'open'
+          get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.status in ['open', 'matching', 'partially_filled']
         )
       );
       allow update: if isValidId(applicationId) && isSignedIn() && isValidApplication(incoming()) && (
@@ -701,7 +702,9 @@ service cloud.firestore {
     // 7. conversations (Strictly participant-scoped two-party chat threads)
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId) && isSignedIn() && (
-        request.auth.uid in resource.data.participants || isAdmin()
+        resource == null ||
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
       );
       allow list: if isSignedIn() && (
         request.auth.uid in resource.data.participants || isAdmin()
@@ -786,7 +789,9 @@ service cloud.firestore {
     // 8. savedJobs (Owner-scoped worker bookmarks)
     match /savedJobs/{savedJobId} {
       allow get: if isValidId(savedJobId) && isSignedIn() && (
-        resource.data.workerId == request.auth.uid || isAdmin()
+        resource == null ||
+        resource.data.workerId == request.auth.uid ||
+        isAdmin()
       );
       allow list: if isSignedIn() && (
         resource.data.workerId == request.auth.uid || isAdmin()
@@ -820,6 +825,7 @@ service cloud.firestore {
     // 10. offers (Contractor and addressed worker only)
     match /offers/{offerId} {
       allow get: if isValidId(offerId) && isSignedIn() && (
+        resource == null ||
         resource.data.workerId == request.auth.uid ||
         resource.data.contractorId == request.auth.uid ||
         isAdmin()
@@ -858,6 +864,7 @@ service cloud.firestore {
     // 11. deals (Locked agreements between worker and contractor)
     match /deals/{dealId} {
       allow get: if isValidId(dealId) && isSignedIn() && (
+        resource == null ||
         resource.data.workerId == request.auth.uid ||
         resource.data.contractorId == request.auth.uid ||
         isAdmin()
@@ -899,6 +906,7 @@ service cloud.firestore {
     // 12. negotiations (Transcript & active offer only; NEVER stores private limits)
     match /negotiations/{negotiationId} {
       allow get: if isValidId(negotiationId) && isSignedIn() && (
+        resource == null ||
         resource.data.workerId == request.auth.uid ||
         resource.data.contractorId == request.auth.uid ||
         isAdmin()
@@ -960,6 +968,7 @@ service cloud.firestore {
     // 14. disputes (Mediation between deal parties + admin review)
     match /disputes/{disputeId} {
       allow get: if isValidId(disputeId) && isSignedIn() && (
+        resource == null ||
         resource.data.workerId == request.auth.uid ||
         resource.data.contractorId == request.auth.uid ||
         isAdmin()

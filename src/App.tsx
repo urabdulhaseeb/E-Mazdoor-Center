@@ -18,7 +18,6 @@ import { WorkerPortal } from './components/WorkerPortal.tsx';
 import { ContractorPortal } from './components/ContractorPortal.tsx';
 import { DemoSplitNegotiation } from './components/DemoSplitNegotiation.tsx';
 import { AgentActivityPanel } from './components/AgentActivityPanel.tsx';
-import { AdminConsole } from './components/AdminConsole.tsx';
 import { NotificationCenter } from './components/marketplace/NotificationCenter.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls.tsx';
 import {
@@ -30,11 +29,8 @@ import { t } from '../shared/i18n.ts';
 import type { OfferDoc } from '../shared/types.ts';
 
 const AppRouter: React.FC = () => {
-  const { firebaseUser, userDoc, loading, isAdmin, language, setLanguage, logout } = useAuth();
+  const { firebaseUser, userDoc, loading, language, setLanguage, logout } = useAuth();
 
-  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')
-  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [agentPanelOpen, setAgentPanelOpen] = useState(false);
@@ -42,37 +38,28 @@ const AppRouter: React.FC = () => {
   const [demoOffer, setDemoOffer] = useState<OfferDoc | null>(null);
   const [demoBudget, setDemoBudget] = useState<number | undefined>(undefined);
 
-  // Enforce strict role-based URL route guards (unchanged)
+  // Enforce strict role-based URL route guards
   useEffect(() => {
     if (loading) return;
     const path = window.location.pathname;
 
     if (!firebaseUser) {
-      if (path.startsWith('/worker') || path.startsWith('/contractor')) {
+      if (path.startsWith('/worker') || path.startsWith('/contractor') || path.startsWith('/admin')) {
         window.history.replaceState({}, '', '/');
       }
       return;
     }
 
-    if (isAdmin && (isAdminRoute || path.startsWith('/admin'))) {
-      setIsAdminRoute(true);
-      return;
-    }
-
     if (userDoc?.role === 'worker') {
-      setIsAdminRoute(false);
       if (path.startsWith('/contractor') || path.startsWith('/admin')) {
         window.history.replaceState({}, '', '/worker');
       }
     } else if (userDoc?.role === 'contractor') {
-      setIsAdminRoute(false);
       if (path.startsWith('/worker') || path.startsWith('/admin')) {
         window.history.replaceState({}, '', '/contractor');
       }
-    } else if (isAdmin) {
-      setIsAdminRoute(true);
     }
-  }, [loading, firebaseUser, userDoc?.role, isAdmin, isAdminRoute]);
+  }, [loading, firebaseUser, userDoc?.role]);
 
   if (loading) {
     return (
@@ -85,31 +72,11 @@ const AppRouter: React.FC = () => {
     );
   }
 
-  // Admin route (hidden /admin route protected by admin role)
-  if (isAdminRoute && (!userDoc || isAdmin)) {
-    return (
-      <>
-        <AdminConsole
-          onExit={() => {
-            setIsAdminRoute(false);
-            window.history.replaceState({}, '', '/');
-          }}
-        />
-        <OfflineIndicator language={language} />
-      </>
-    );
-  }
-
   // Unauthenticated users can ONLY see Landing, Login, and Sign-up screens
   if (!firebaseUser || !userDoc) {
     return (
       <>
-        <AuthScreens
-          onOpenAdmin={() => {
-            setIsAdminRoute(true);
-            window.history.replaceState({}, '', '/admin');
-          }}
-        />
+        <AuthScreens />
         <OfflineIndicator language={language} />
       </>
     );

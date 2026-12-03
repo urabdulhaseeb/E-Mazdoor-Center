@@ -3,33 +3,24 @@ import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { type AuthedRequest, rateLimitByUser, requireAdmin, requireAuth } from './server/authMiddleware.ts';
+import { type AuthedRequest, rateLimitByUser, requireAuth } from './server/authMiddleware.ts';
+import { getGeminiClient, TRANSCRIBE_MODEL, withRetry } from './server/geminiClient.ts';
 import { dispatchToAgent } from './server/orchestrator.ts';
 import {
-  addAgentLog,
   addSafetyReport,
   checkMarketplaceRateLimit,
   getAgentLogs,
-  getAllFlagRecords,
-  getAllSafetyReports,
   getSeededMarketplaceData,
   getSeededWorkersPublic,
-  loadDemoData,
-  resetDemoData,
-  setFlagStatusByAdmin,
-  updateSafetyReportStatus,
 } from './server/store.ts';
-import { attachLiveVoiceProxy } from './server/liveVoiceProxy.ts';
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   const server = http.createServer(app);
-  attachLiveVoiceProxy(server);
-
-  const agentLimiter = rateLimitByUser(45, 60_000);
+  const agentLimiter = rateLimitByUser(60, 60_000);
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
@@ -40,6 +31,49 @@ async function startServer() {
     });
   });
 
+  // Fast & accurate speech-to-text endpoint (fallback when browser SpeechRecognition is unavailable)
+  app.post('/api/voice/transcribe', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const { audioBase64, mimeType, language } = req.body ?? {};
+      if (typeof audioBase64 !== 'string' || audioBase64.length < 32) {
+        res.status(400).json({ error: 'Audio recording is required', messageUr: 'آواز ریکارڈ نہیں ہو سکی۔' });
+        return;
+      }
+      const safeMime =
+        typeof mimeType === 'string' && /^audio\/[a-zA-Z0-9.+;\-=\s]+$/.test(mimeType)
+          ? mimeType.split(';')[0].trim()
+          : 'audio/webm';
+      const langPrompt =
+        language === 'en'
+          ? 'Transcribe this short spoken field entry accurately in English (or Roman Urdu / numbers if spoken). Output ONLY the clean transcribed text with no quotes or extra commentary.'
+          : 'Transcribe this short spoken field entry accurately in Urdu or Roman Urdu (preserving numbers clearly as digits like 3500 or 03001234567). Output ONLY the clean transcribed text with no quotes or extra commentary.';
+
+      const ai = getGeminiClient();
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: TRANSCRIBE_MODEL,
+          contents: [
+            langPrompt,
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: audioBase64.slice(0, 6_000_000),
+              },
+            },
+          ],
+        })
+      );
+      const text = (response.text || '').trim().replace(/^["']|["']$/g, '');
+      res.json({ text });
+    } catch (err) {
+      console.error('Voice transcribe error:', err);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Transcription failed',
+        messageUr: 'آواز کو تحریر میں تبدیل نہیں کیا جا سکا، براہ کرم دوبارہ بولیں یا ٹائپ کریں۔',
+      });
+    }
+  });
+
   // Public-safe seeded worker catalog (ZERO privateWageMin, ZERO phone PII)
   app.get('/api/workers/seeded', requireAuth, (_req, res) => {
     res.json({ workers: getSeededWorkersPublic() });
@@ -48,62 +82,6 @@ async function startServer() {
   // Live Agent Activity logs for the collapsible Agent Activity panel
   app.get('/api/logs', requireAuth, (_req, res) => {
     res.json({ logs: getAgentLogs(80) });
-  });
-
-  // Agent 1: Onboarding Agent (Worker Voice Profile)
-  app.post('/api/agents/onboarding', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
-    try {
-      const { transcript, currentDraft, workerName, language } = req.body ?? {};
-      if (typeof transcript !== 'string' || transcript.trim().length === 0) {
-        res.status(400).json({ error: 'Transcript is required', messageUr: 'براہ کرم کچھ بولیں یا لکھیں۔' });
-        return;
-      }
-      const result = await dispatchToAgent({
-        type: 'onboarding',
-        payload: {
-          transcript: transcript.slice(0, 600),
-          currentDraft: currentDraft || { skills: [], availability: [] },
-          workerName: typeof workerName === 'string' ? workerName.slice(0, 100) : 'Mazdoor',
-          language: language === 'en' ? 'en' : 'ur',
-          actorUid: req.user!.uid,
-        },
-      });
-      res.json(result);
-    } catch (err) {
-      console.error('Onboarding agent error:', err);
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Onboarding agent failed',
-        messageUr: 'آواز سمجھنے میں مسئلہ آیا۔ براہ کرم دوبارہ بولیں یا نیچے بٹن سے فارم بھریں۔',
-      });
-    }
-  });
-
-  // Agent 2: Job Intake Agent (Contractor Voice Job Post)
-  app.post('/api/agents/job-intake', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
-    try {
-      const { transcript, currentDraft, contractorCity, language } = req.body ?? {};
-      if (typeof transcript !== 'string' || transcript.trim().length === 0) {
-        res.status(400).json({ error: 'Transcript is required', messageUr: 'براہ کرم کام کی تفصیل بولیں یا لکھیں۔' });
-        return;
-      }
-      const result = await dispatchToAgent({
-        type: 'job_intake',
-        payload: {
-          transcript: transcript.slice(0, 600),
-          currentDraft: currentDraft || {},
-          contractorCity: contractorCity === 'Lahore' ? 'Lahore' : 'Karachi',
-          language: language === 'en' ? 'en' : 'ur',
-          actorUid: req.user!.uid,
-        },
-      });
-      res.json(result);
-    } catch (err) {
-      console.error('Job intake agent error:', err);
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Job intake agent failed',
-        messageUr: 'کام سمجھنے میں مسئلہ آیا۔ براہ کرم دوبارہ بولیں یا فارم استعمال کریں۔',
-      });
-    }
   });
 
   // Agent 3: Matching Agent
@@ -311,29 +289,10 @@ async function startServer() {
     res.json(getSeededMarketplaceData());
   });
 
-  // Listing Assistant Agent (voice autofill + live market pay hint & validation)
+  // Listing Assistant Agent (live market pay hint & draft check)
   app.post('/api/agents/listing-assistant', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
     try {
-      const { mode, transcript, draft, contractorCity, language } = req.body ?? {};
-      if (mode === 'voice_fill') {
-        if (typeof transcript !== 'string' || transcript.trim().length === 0) {
-          res.status(400).json({ error: 'Transcript is required', messageUr: 'براہ کرم کام کی تفصیل بولیں یا لکھیں۔' });
-          return;
-        }
-        const result = await dispatchToAgent({
-          type: 'listing_voice_fill',
-          payload: {
-            transcript: transcript.slice(0, 800),
-            currentDraft: draft || {},
-            contractorCity: contractorCity === 'Lahore' ? 'Lahore' : 'Karachi',
-            language: language === 'en' ? 'en' : 'ur',
-            actorUid: req.user!.uid,
-          },
-        });
-        res.json(result);
-        return;
-      }
-
+      const { draft, language } = req.body ?? {};
       const result = await dispatchToAgent({
         type: 'listing_draft_check',
         payload: {
@@ -423,7 +382,7 @@ async function startServer() {
     res.json({ allowed: true });
   });
 
-  // Safety report submission (mirrors Firestore report into Admin console queue)
+  // Safety report submission
   app.post('/api/marketplace/report', requireAuth, agentLimiter, (req: AuthedRequest, res) => {
     const { targetType, targetId, reason, details } = req.body ?? {};
     if (!['job', 'user', 'conversation'].includes(targetType) || !targetId || !reason) {
@@ -438,62 +397,6 @@ async function startServer() {
       details: typeof details === 'string' ? details.slice(0, 500) : '',
     });
     res.json({ report: rec });
-  });
-
-  // Admin routes (strictly guarded by requireAdmin)
-  app.get('/api/admin/flags', requireAuth, requireAdmin, (_req, res) => {
-    res.json({
-      flags: getAllFlagRecords(),
-      reports: getAllSafetyReports(),
-      seededCount: getSeededWorkersPublic().length,
-      seededListingsCount: getSeededMarketplaceData().listings.length,
-    });
-  });
-
-  app.post('/api/admin/reports/update', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    const { reportId, status } = req.body ?? {};
-    if (!reportId || (status !== 'reviewed' && status !== 'dismissed')) {
-      res.status(400).json({ error: 'reportId and valid status required' });
-      return;
-    }
-    const updated = updateSafetyReportStatus(String(reportId), status);
-    if (!updated) {
-      res.status(404).json({ error: 'Report not found' });
-      return;
-    }
-    res.json({ report: updated });
-  });
-
-  app.post('/api/admin/flags/update', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-    const { uid, flagged, reason, name, role } = req.body ?? {};
-    if (!uid || typeof flagged !== 'boolean') {
-      res.status(400).json({ error: 'uid and boolean flagged are required' });
-      return;
-    }
-    const updated = setFlagStatusByAdmin(
-      String(uid).slice(0, 128),
-      flagged,
-      typeof reason === 'string' ? reason.slice(0, 300) : undefined,
-      typeof name === 'string' ? name.slice(0, 100) : undefined,
-      role === 'contractor' ? 'contractor' : 'worker'
-    );
-    addAgentLog({
-      agentName: 'TrustAgent',
-      action: flagged ? 'admin_confirm_flag' : 'admin_clear_flag',
-      inputSummary: `Admin ${flagged ? 'confirmed' : 'cleared'} flag for ${updated.name}`,
-      outputSummary: `User ${updated.uid} flagged=${updated.flagged}`,
-      relatedId: updated.uid,
-      actorUid: req.user!.uid,
-    });
-    res.json({ record: updated });
-  });
-
-  app.post('/api/admin/demo/load', requireAuth, requireAdmin, (_req, res) => {
-    res.json(loadDemoData());
-  });
-
-  app.post('/api/admin/demo/reset', requireAuth, requireAdmin, (_req, res) => {
-    res.json(resetDemoData());
   });
 
   // Frontend serving: Vite middleware in development, static dist/ in production

@@ -32,6 +32,7 @@ import {
   StatusChip,
   triggerHaptic,
 } from './ui/DesignSystem.tsx';
+import { VoiceInput } from './ui/VoiceField.tsx';
 
 interface NegApiResp {
   negotiation: NegotiationDoc;
@@ -250,11 +251,13 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         }),
         apiFetch<{
           riskFlag: 'none' | 'low' | 'medium' | 'high';
-          riskReasonUr: string;
-          riskReasonEn: string;
-          autoHide: boolean;
-          sanitizedTitle: string;
-          sanitizedDescription: string;
+          riskReason: string;
+          shouldHide: boolean;
+          maskedContact: boolean;
+          warningUr?: string;
+          warningEn?: string;
+          cleanTitle: string;
+          cleanDescription: string;
         }>('/api/agents/trust/scan-listing', {
           method: 'POST',
           body: JSON.stringify({
@@ -269,14 +272,14 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         }),
       ]);
 
-      if (trustRes.autoHide || trustRes.riskFlag === 'high') {
+      if (trustRes.shouldHide || trustRes.riskFlag === 'high') {
         triggerHaptic([30, 40, 30]);
         setMktBanner({
           tone: 'red',
           text:
             language === 'ur'
-              ? `Trust Agent نے مشکوک اشتہار خودکار طور پر چھپا دیا: ${trustRes.riskReasonUr}`
-              : `Trust Agent auto-hid suspicious listing: ${trustRes.riskReasonEn}`,
+              ? `Trust Agent نے مشکوک اشتہار خودکار طور پر چھپا دیا: ${trustRes.warningUr || trustRes.riskReason}`
+              : `Trust Agent auto-hid suspicious listing: ${trustRes.warningEn || trustRes.riskReason}`,
         });
         return;
       }
@@ -288,8 +291,8 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         contractorRating: 4.8,
         contractorJobsCompleted: 6,
         contractorVerified: true,
-        title: trustRes.sanitizedTitle || title,
-        description: trustRes.sanitizedDescription || description,
+        title: trustRes.cleanTitle || title,
+        description: trustRes.cleanDescription || description,
         skill: 'electrician',
         skills: ['electrician'],
         headcount: 2,
@@ -308,7 +311,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         wageMax,
         extras: { meals: true, transport: false, tools: true, accommodation: false },
         urgency: 'urgent',
-        notes: trustRes.sanitizedDescription || description,
+        notes: trustRes.cleanDescription || description,
         invitedWorkerIds: [],
         viewsCount: 1,
         interestedCount: 0,
@@ -744,22 +747,23 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                       e.preventDefault();
                       void handleSendDemoChatMessage(demoChatInput);
                     }}
-                    className="flex gap-2"
                   >
-                    <input
-                      type="text"
+                    <VoiceInput
+                      variant="dark"
                       value={demoChatInput}
-                      onChange={(e) => setDemoChatInput(e.target.value)}
-                      placeholder={language === 'ur' ? 'پیغام لکھیں...' : 'Type a demo message...'}
-                      className="flex-1 min-h-[46px] px-3.5 rounded-[14px] bg-white/10 text-white placeholder:text-white/50 type-caption focus:outline-none focus:ring-2 focus:ring-[#5DF9C0]"
+                      onChange={setDemoChatInput}
+                      language={language}
+                      placeholder={language === 'ur' ? 'پیغام بولیں یا لکھیں...' : 'Speak or type a demo message...'}
+                      trailingAction={
+                        <button
+                          type="submit"
+                          disabled={mktBusy || !demoChatInput.trim()}
+                          className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#5DF9C0] text-[#292D3A] flex items-center justify-center disabled:opacity-45"
+                        >
+                          <Send className="w-4 h-4" strokeWidth={2} />
+                        </button>
+                      }
                     />
-                    <button
-                      type="submit"
-                      disabled={mktBusy || !demoChatInput.trim()}
-                      className="min-h-[46px] min-w-[46px] rounded-[14px] bg-[#5DF9C0] text-[#292D3A] flex items-center justify-center disabled:opacity-45"
-                    >
-                      <Send className="w-4 h-4" strokeWidth={2} />
-                    </button>
                   </form>
                 </div>
               )}
@@ -936,23 +940,23 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                     setContractorInput('');
                     void sendSideTurn('contractor', txt);
                   }}
-                  className="flex gap-2"
                 >
-                  <input
-                    type="text"
+                  <VoiceInput
                     value={contractorInput}
-                    onChange={(e) => setContractorInput(e.target.value)}
-                    placeholder={language === 'ur' ? 'نیا ریٹ لکھیں (مثلاً 3500 روپے)...' : 'Counter (e.g. "3500 rupay")...'}
-                    className="flex-1 min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                    onChange={setContractorInput}
+                    language={language}
+                    placeholder={language === 'ur' ? 'نیا ریٹ بولیں یا لکھیں (مثلاً 3500 روپے)...' : 'Speak or type counter (e.g. "3500 rupay")...'}
+                    trailingAction={
+                      <button
+                        type="submit"
+                        disabled={busy || !contractorInput.trim()}
+                        aria-label="Send contractor reply"
+                        className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#3B1EFF] text-white flex items-center justify-center disabled:opacity-45"
+                      >
+                        <Send className="w-5 h-5" strokeWidth={2} />
+                      </button>
+                    }
                   />
-                  <button
-                    type="submit"
-                    disabled={busy || !contractorInput.trim()}
-                    aria-label="Send contractor reply"
-                    className="min-h-[52px] min-w-[52px] rounded-[16px] bg-[#3B1EFF] text-white flex items-center justify-center disabled:opacity-45"
-                  >
-                    <Send className="w-5 h-5" strokeWidth={2} />
-                  </button>
                 </form>
               </div>
             )}
@@ -1010,23 +1014,23 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                     setWorkerInput('');
                     void sendSideTurn('worker', txt);
                   }}
-                  className="flex gap-2"
                 >
-                  <input
-                    type="text"
+                  <VoiceInput
                     value={workerInput}
-                    onChange={(e) => setWorkerInput(e.target.value)}
-                    placeholder={language === 'ur' ? 'یا خود مزدور بن کر لکھیں...' : 'Or reply manually as worker...'}
-                    className="flex-1 min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                    onChange={setWorkerInput}
+                    language={language}
+                    placeholder={language === 'ur' ? 'یا خود مزدور بن کر بولیں یا لکھیں...' : 'Or speak / type reply as worker...'}
+                    trailingAction={
+                      <button
+                        type="submit"
+                        disabled={busy || !workerInput.trim()}
+                        aria-label="Send worker reply"
+                        className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#292D3A] text-white flex items-center justify-center disabled:opacity-45"
+                      >
+                        <Send className="w-5 h-5" strokeWidth={2} />
+                      </button>
+                    }
                   />
-                  <button
-                    type="submit"
-                    disabled={busy || !workerInput.trim()}
-                    aria-label="Send worker reply"
-                    className="min-h-[52px] min-w-[52px] rounded-[16px] bg-[#292D3A] text-white flex items-center justify-center disabled:opacity-45"
-                  >
-                    <Send className="w-5 h-5" strokeWidth={2} />
-                  </button>
                 </form>
               </div>
             )}

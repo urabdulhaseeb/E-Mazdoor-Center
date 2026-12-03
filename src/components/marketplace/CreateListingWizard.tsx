@@ -7,7 +7,6 @@ import {
   Check,
   Clock,
   Image as ImageIcon,
-  Mic,
   Minus,
   Plus,
   Save,
@@ -34,6 +33,7 @@ import {
   computeDurationDays,
   computeMarketWageRange,
   isWithin48Hours,
+  sanitizeAndMaskText,
 } from '../../../shared/marketplace.ts';
 import { apiFetch } from '../../lib/api.ts';
 import {
@@ -43,8 +43,8 @@ import {
   saveMarketplaceListing,
 } from '../../lib/firestoreData.ts';
 import { compressListingPhoto, type CompressedImageResult } from '../../lib/imageCompress.ts';
-import { speakText, startBrowserRecognition } from '../../lib/voice.ts';
 import { Soundbars, triggerHaptic } from '../ui/DesignSystem.tsx';
+import { VoiceInput, VoiceTextarea } from '../ui/VoiceField.tsx';
 import { ListingCard } from './ListingCard.tsx';
 
 interface CreateListingWizardProps {
@@ -117,9 +117,6 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
   const [photos, setPhotos] = useState<CompressedImageResult[]>([]);
   const [compressing, setCompressing] = useState(false);
 
-  const [voiceListening, setVoiceListening] = useState<'wizard' | 'desc' | null>(null);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceReply, setVoiceReply] = useState('');
   const [draftHint, setDraftHint] = useState<{
     hintUr: string;
     hintEn: string;
@@ -130,7 +127,6 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const recRef = useRef<{ stop: () => void } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const primarySkill: SkillId = skills[0] || 'helper';
@@ -183,93 +179,6 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         return prev.length > 1 ? prev.filter((s) => s !== id) : prev;
       }
       return [...prev, id].slice(0, 6);
-    });
-  };
-
-  const handleVoiceShortcut = () => {
-    if (voiceListening === 'wizard') {
-      recRef.current?.stop();
-      setVoiceListening(null);
-      return;
-    }
-    setError('');
-    setVoiceListening('wizard');
-    recRef.current = startBrowserRecognition(language, {
-      onFinal: async (transcript) => {
-        setVoiceListening(null);
-        setVoiceBusy(true);
-        try {
-          const res = await apiFetch<{
-            draft: Record<string, unknown>;
-            readyForPreview: boolean;
-            replyUr: string;
-            replyEn: string;
-          }>('/api/agents/listing-assistant', {
-            method: 'POST',
-            body: JSON.stringify({
-              mode: 'voice_fill',
-              transcript,
-              contractorCity: city,
-              language,
-              draft: { title, skills, headcount, city, area, startDate, wageType, wageMin, wageMax, urgency, description },
-            }),
-          });
-          const d = res.draft;
-          if (typeof d.title === 'string' && d.title) setTitle(d.title);
-          if (Array.isArray(d.skills) && d.skills.length) setSkills(d.skills as SkillId[]);
-          if (typeof d.otherSkill === 'string') setOtherSkill(d.otherSkill);
-          if (typeof d.headcount === 'number') setHeadcount(d.headcount);
-          if (typeof d.durationValue === 'number') setDurationValue(d.durationValue);
-          if (typeof d.durationUnit === 'string') setDurationUnit(d.durationUnit as DurationUnit);
-          if (typeof d.startDate === 'string') setStartDate(d.startDate);
-          if (typeof d.startTime === 'string') setStartTime(d.startTime);
-          if (d.city === 'Karachi' || d.city === 'Lahore') setCity(d.city);
-          if (typeof d.area === 'string' && d.area) setArea(d.area);
-          if (typeof d.landmark === 'string') setLandmark(d.landmark);
-          if (typeof d.wageType === 'string') setWageType(d.wageType as WageType);
-          if (typeof d.wageMin === 'number') setWageMin(d.wageMin);
-          if (typeof d.wageMax === 'number') setWageMax(d.wageMax);
-          if (d.extras && typeof d.extras === 'object') setExtras(d.extras as JobExtras);
-          if (d.urgency === 'urgent' || d.urgency === 'standard') setUrgency(d.urgency);
-          if (typeof d.description === 'string' && d.description) setDescription(d.description);
-
-          const msg = language === 'ur' ? res.replyUr : res.replyEn;
-          setVoiceReply(msg);
-          speakText(msg, language);
-          if (res.readyForPreview) {
-            setStep(6);
-          }
-        } catch (err) {
-          setError(err instanceof Error ? err.message : 'Voice autofill failed');
-        } finally {
-          setVoiceBusy(false);
-        }
-      },
-      onError: (ur, en) => {
-        setVoiceListening(null);
-        setError(language === 'ur' ? ur : en);
-      },
-      onEnd: () => setVoiceListening(null),
-    });
-  };
-
-  const handleDictateDescription = () => {
-    if (voiceListening === 'desc') {
-      recRef.current?.stop();
-      setVoiceListening(null);
-      return;
-    }
-    setVoiceListening('desc');
-    recRef.current = startBrowserRecognition(language, {
-      onFinal: (transcript) => {
-        setVoiceListening(null);
-        setDescription((prev) => `${prev ? `${prev} ` : ''}${transcript}`.slice(0, 1000));
-      },
-      onError: (ur, en) => {
-        setVoiceListening(null);
-        setError(language === 'ur' ? ur : en);
-      },
-      onEnd: () => setVoiceListening(null),
     });
   };
 
@@ -386,37 +295,51 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
 
       if (!asDraft) {
         if (!isEditing) {
-          await apiFetch('/api/marketplace/check-rate-limit', {
-            method: 'POST',
-            body: JSON.stringify({ action: 'publish_listing', currentOpenCount: activeOpenCount }),
-          });
+          try {
+            await apiFetch('/api/marketplace/check-rate-limit', {
+              method: 'POST',
+              body: JSON.stringify({ action: 'publish_listing', currentOpenCount: activeOpenCount }),
+            });
+          } catch (rlErr) {
+            const msg = rlErr instanceof Error ? rlErr.message : '';
+            if (/limit|too many|429|حد/i.test(msg)) {
+              throw rlErr;
+            }
+          }
         }
 
-        // Run Trust Agent scan before publishing
-        const trust = await apiFetch<{
-          cleanTitle: string;
-          cleanDescription: string;
-          riskFlag: 'none' | 'low' | 'medium' | 'high';
-          riskReason: string;
-          shouldHide: boolean;
-        }>('/api/agents/trust/scan-listing', {
-          method: 'POST',
-          body: JSON.stringify({
-            jobId: editingJob?.id || 'new_listing',
-            title: cleanTitle,
-            description: cleanDesc,
-            wageMin,
-            wageMax,
-            wageType,
-            actorName: contractorName,
-          }),
-        });
-        cleanTitle = trust.cleanTitle || cleanTitle;
-        cleanDesc = trust.cleanDescription || cleanDesc;
-        riskFlag = trust.riskFlag;
-        riskReason = trust.riskReason;
-        if (trust.shouldHide) {
-          finalStatus = 'hidden';
+        // Run Trust Agent scan before publishing (with resilient local fallback if server is transiently unreachable)
+        try {
+          const trust = await apiFetch<{
+            cleanTitle: string;
+            cleanDescription: string;
+            riskFlag: 'none' | 'low' | 'medium' | 'high';
+            riskReason: string;
+            shouldHide: boolean;
+          }>('/api/agents/trust/scan-listing', {
+            method: 'POST',
+            body: JSON.stringify({
+              jobId: editingJob?.id || 'new_listing',
+              title: cleanTitle,
+              description: cleanDesc,
+              wageMin,
+              wageMax,
+              wageType,
+              actorName: contractorName,
+            }),
+          });
+          cleanTitle = trust.cleanTitle || cleanTitle;
+          cleanDesc = trust.cleanDescription || cleanDesc;
+          riskFlag = trust.riskFlag;
+          riskReason = trust.riskReason;
+          if (trust.shouldHide) {
+            finalStatus = 'hidden';
+          }
+        } catch {
+          const maskedTitle = sanitizeAndMaskText(cleanTitle, true);
+          const maskedDesc = sanitizeAndMaskText(cleanDesc, true);
+          cleanTitle = maskedTitle.cleaned || cleanTitle;
+          cleanDesc = maskedDesc.cleaned;
         }
       }
 
@@ -469,7 +392,7 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         void (async () => {
           try {
             const directory = await listPublicWorkerDirectory();
-            const matchRes = await apiFetch<{ matches: Array<{ worker: { uid: string; isDemo?: boolean } }> }>(
+            const matchRes = await apiFetch<{ candidates: Array<{ worker: { uid: string; isDemo?: boolean } }> }>(
               '/api/agents/matching',
               {
                 method: 'POST',
@@ -488,7 +411,7 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
               }
             );
             const cap = urgency === 'urgent' ? 20 : 10;
-            const realTargets = (matchRes.matches || [])
+            const realTargets = (matchRes.candidates || [])
               .filter((m) => !m.worker.isDemo && m.worker.uid !== contractorId)
               .slice(0, cap);
             await Promise.all(
@@ -574,94 +497,54 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         </div>
       )}
 
-      {/* ================= STEP 1: WHAT + VOICE SHORTCUT ================= */}
+      {/* ================= STEP 1: WHAT ================= */}
       {step === 1 && (
-        <div className="space-y-4">
-          {/* Voice Shortcut Hero Card */}
-          <div className="bg-[#292D3A] text-white rounded-[20px] p-5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="type-heading">{language === 'ur' ? 'بول کر بھریں' : 'Bol kar bharein'}</div>
-                <p className="type-caption text-white/70">
-                  {language === 'ur'
-                    ? 'ایک جملے میں کام بتائیں — AI خود سارا فارم بھر دے گا'
-                    : 'Describe the job once by voice — AI fills all fields for you.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={voiceBusy}
-                onClick={handleVoiceShortcut}
-                className={`min-h-[64px] min-w-[64px] rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
-                  voiceListening === 'wizard'
-                    ? 'bg-[#5DF9C0] text-[#292D3A]'
-                    : 'bg-[#3B1EFF] text-white'
-                }`}
-                aria-label="Speak to fill listing"
-              >
-                {voiceBusy ? (
-                  <Soundbars mode="thinking" tone="white" size="sm" />
-                ) : (
-                  <Mic className="w-7 h-7" strokeWidth={2} />
-                )}
-              </button>
+        <div className="bg-white rounded-[20px] p-5 space-y-5">
+          <VoiceInput
+            id="listing-title"
+            label={language === 'ur' ? 'کام کا عنوان' : 'Job Title'}
+            promptText={language === 'ur' ? 'کام کا مختصر عنوان بولیں یا لکھیں، مثلاً دو کمروں کا پلاسٹر' : 'Speak or type a short job title'}
+            maxLength={140}
+            value={title}
+            onChange={setTitle}
+            language={language}
+            placeholder={language === 'ur' ? 'مثلاً: 2 کمروں کا پلاسٹر اور مرمت' : 'e.g., 2-Room Plaster & Wall Repair'}
+          />
+
+          <div className="space-y-2.5">
+            <label className="type-caption font-medium text-[#292D3A] block">
+              {language === 'ur' ? 'کون سے کاریگر چاہئیں؟' : 'Skills Needed'}
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {SKILL_TAXONOMY.map((s) => {
+                const active = skills.includes(s.id);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => toggleSkill(s.id)}
+                    className={`min-h-[48px] px-4 rounded-full type-caption font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      active
+                        ? 'bg-[#3B1EFF] text-white'
+                        : 'bg-[#D7E8FA]/55 text-[#292D3A]'
+                    }`}
+                  >
+                    {active && <Check className="w-4 h-4" strokeWidth={2.2} />}
+                    <span>{language === 'ur' ? s.labelUr : s.labelEn}</span>
+                  </button>
+                );
+              })}
             </div>
-            {voiceReply && (
-              <div className="p-3 rounded-[14px] bg-white/10 type-caption text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#5DF9C0] shrink-0" strokeWidth={2} />
-                <span>{voiceReply}</span>
-              </div>
-            )}
+            <VoiceInput
+              id="listing-other-skill"
+              maxLength={80}
+              value={otherSkill}
+              onChange={setOtherSkill}
+              language={language}
+              promptText={language === 'ur' ? 'اگر کوئی اور مہارت درکار ہو تو بولیں یا لکھیں' : 'Speak or type any other skill needed'}
+              placeholder={language === 'ur' ? 'کوئی اور مہارت (اختیاری)' : 'Other skill (optional)'}
+            />
           </div>
-
-          <div className="bg-white rounded-[20px] p-5 space-y-5">
-            <div className="space-y-2">
-              <label className="type-caption font-medium text-[#292D3A] block">
-                {language === 'ur' ? 'کام کا عنوان' : 'Job Title'}
-              </label>
-              <input
-                type="text"
-                maxLength={140}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={language === 'ur' ? 'مثلاً: 2 کمروں کا پلاسٹر اور مرمت' : 'e.g., 2-Room Plaster & Wall Repair'}
-                className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
-              />
-            </div>
-
-            <div className="space-y-2.5">
-              <label className="type-caption font-medium text-[#292D3A] block">
-                {language === 'ur' ? 'کون سے کاریگر چاہئیں؟' : 'Skills Needed'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {SKILL_TAXONOMY.map((s) => {
-                  const active = skills.includes(s.id);
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => toggleSkill(s.id)}
-                      className={`min-h-[48px] px-4 rounded-full type-caption font-medium inline-flex items-center gap-1.5 transition-colors ${
-                        active
-                          ? 'bg-[#3B1EFF] text-white'
-                          : 'bg-[#D7E8FA]/55 text-[#292D3A]'
-                      }`}
-                    >
-                      {active && <Check className="w-4 h-4" strokeWidth={2.2} />}
-                      <span>{language === 'ur' ? s.labelUr : s.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <input
-                type="text"
-                maxLength={80}
-                value={otherSkill}
-                onChange={(e) => setOtherSkill(e.target.value)}
-                placeholder={language === 'ur' ? 'کوئی اور مہارت (اختیاری)' : 'Other skill (optional)'}
-                className="w-full min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/35 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
-              />
-            </div>
 
             <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#292D3A]/10">
               <div>
@@ -692,7 +575,6 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
                 </button>
               </div>
             </div>
-          </div>
         </div>
       )}
 
@@ -822,13 +704,14 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
                 </option>
               ))}
             </select>
-            <input
-              type="text"
+            <VoiceInput
+              id="listing-landmark"
               maxLength={140}
               value={landmark}
-              onChange={(e) => setLandmark(e.target.value)}
+              onChange={setLandmark}
+              language={language}
+              promptText={language === 'ur' ? 'سائٹ کے قریب کوئی مشہور جگہ بولیں یا لکھیں' : 'Speak or type a nearby landmark'}
               placeholder={language === 'ur' ? 'قریبی مشہور جگہ (اختیاری)' : 'Nearby landmark (optional)'}
-              className="w-full min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/35 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
             />
           </div>
         </div>
@@ -861,33 +744,37 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="type-caption text-[#292D3A]/65 block">
-                {language === 'ur' ? 'کم از کم (PKR)' : 'Min (PKR)'}
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={500000}
-                value={wageMin}
-                onChange={(e) => setWageMin(Number(e.target.value))}
-                className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-heading tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="type-caption text-[#292D3A]/65 block">
-                {language === 'ur' ? 'زیادہ سے زیادہ (PKR)' : 'Max (PKR)'}
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={500000}
-                value={wageMax}
-                onChange={(e) => setWageMax(Number(e.target.value))}
-                className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-heading tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <VoiceInput
+              id="listing-wage-min"
+              label={language === 'ur' ? 'کم از کم اجرت (PKR)' : 'Minimum Pay (PKR)'}
+              promptText={language === 'ur' ? 'کم از کم اجرت روپے میں بولیں یا لکھیں' : 'Speak or enter minimum pay in rupees'}
+              type="text"
+              voiceMode="number"
+              dir="ltr"
+              value={wageMin > 0 ? String(wageMin) : ''}
+              onChange={(v) => {
+                const digits = v.replace(/[^\d]/g, '');
+                setWageMin(digits ? Math.min(500000, Number(digits)) : 0);
+              }}
+              language={language}
+              placeholder="2800"
+            />
+            <VoiceInput
+              id="listing-wage-max"
+              label={language === 'ur' ? 'زیادہ سے زیادہ اجرت (PKR)' : 'Maximum Pay (PKR)'}
+              promptText={language === 'ur' ? 'زیادہ سے زیادہ اجرت روپے میں بولیں یا لکھیں' : 'Speak or enter maximum pay in rupees'}
+              type="text"
+              voiceMode="number"
+              dir="ltr"
+              value={wageMax > 0 ? String(wageMax) : ''}
+              onChange={(v) => {
+                const digits = v.replace(/[^\d]/g, '');
+                setWageMax(digits ? Math.min(500000, Number(digits)) : 0);
+              }}
+              language={language}
+              placeholder="3500"
+            />
           </div>
 
           {/* Live Market Hint Card */}
@@ -1034,35 +921,21 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
       {/* ================= STEP 5: DETAILS + COMPRESSED SITE PHOTOS ================= */}
       {step === 5 && (
         <div className="bg-white rounded-[20px] p-5 space-y-5">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="type-caption font-medium text-[#292D3A]">
-                {language === 'ur' ? 'کام کی تفصیل' : 'Job Description'}
-              </label>
-              <button
-                type="button"
-                onClick={handleDictateDescription}
-                className={`min-h-[40px] px-3.5 rounded-full type-caption font-medium inline-flex items-center gap-1.5 ${
-                  voiceListening === 'desc'
-                    ? 'bg-[#5DF9C0] text-[#292D3A]'
-                    : 'bg-[#3B1EFF]/10 text-[#3B1EFF]'
-                }`}
-              >
-                <Mic className="w-4 h-4" strokeWidth={2} />
-                <span>{voiceListening === 'desc' ? (language === 'ur' ? 'سن رہا ہوں...' : 'Listening...') : language === 'ur' ? 'بول کر لکھیں' : 'Dictate'}</span>
-              </button>
-            </div>
-            <textarea
+          <div className="space-y-1.5">
+            <VoiceTextarea
+              id="listing-desc"
               rows={5}
               maxLength={1000}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={setDescription}
+              language={language}
+              label={language === 'ur' ? 'کام کی تفصیل' : 'Job Description'}
+              promptText={language === 'ur' ? 'کام کی نوعیت، سامان اور اوقات کے بارے میں بولیں یا لکھیں' : 'Speak or describe site tasks, materials, and expectations'}
               placeholder={
                 language === 'ur'
-                  ? 'کام کی نوعیت، سامان اور اوقات کے بارے میں مختصر تفصیل لکھیں...'
+                  ? 'کام کی نوعیت، سامان اور اوقات کے بارے میں مختصر تفصیل لکھیں یا بولیں...'
                   : 'Describe site tasks, materials provided, and expectations...'
               }
-              className="w-full p-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
             />
             <div className="text-end type-caption text-[#292D3A]/55 tabular-nums">
               {description.length}/1000

@@ -1,11 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, Mic, Square, Star } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, Star } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { saveDisputeRecord, saveImmutableRating } from '../lib/firestoreData.ts';
-import { speakText, startBrowserRecognition } from '../lib/voice.ts';
+import { speakText } from '../lib/voice.ts';
 import type { AppLanguage, DealDoc, DisputeStatement, SentimentLabel } from '../../shared/types.ts';
 import { SpeakButton } from './SpeakButton.tsx';
 import { BottomSheet, Soundbars, triggerHaptic } from './ui/DesignSystem.tsx';
+import { VoiceTextarea } from './ui/VoiceField.tsx';
 
 interface RatingDisputeModalProps {
   mode: 'rating' | 'dispute';
@@ -29,10 +30,8 @@ export const RatingDisputeModal: React.FC<RatingDisputeModalProps> = ({
   const [stars, setStars] = useState(5);
   const [comment, setComment] = useState('');
   const [wasNoShow, setWasNoShow] = useState(false);
-  const [listening, setListening] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const recRef = useRef<{ stop: () => void } | null>(null);
   const [resultMsg, setResultMsg] = useState<{
     titleUr: string;
     titleEn: string;
@@ -43,57 +42,21 @@ export const RatingDisputeModal: React.FC<RatingDisputeModalProps> = ({
     flagged?: boolean;
   } | null>(null);
 
-  useEffect(() => {
-    return () => {
-      try {
-        recRef.current?.stop();
-      } catch {
-        // ignore stop errors on unmount
-      }
-    };
-  }, []);
-
   const targetUid = currentRole === 'contractor' ? deal.workerId : deal.contractorId;
   const targetName =
     (currentRole === 'contractor' ? deal.workerName : deal.contractorName) ||
     (language === 'ur' ? 'صارف' : 'User');
   const targetRole = currentRole === 'contractor' ? 'worker' : 'contractor';
 
-  const handleVoiceCapture = () => {
-    triggerHaptic(18);
-    setError('');
-    if (listening) {
-      recRef.current?.stop();
-      recRef.current = null;
-      setListening(false);
-      return;
-    }
-    setListening(true);
-    recRef.current = startBrowserRecognition(language, {
-      onFinal: (text) => {
-        setListening(false);
-        recRef.current = null;
-        setComment((prev) => (prev ? `${prev} ${text}` : text));
-        if (mode === 'rating') {
-          const starMatch = text.match(/\b([1-5])\b/);
-          if (starMatch) setStars(Number(starMatch[1]));
-          else if (/paanch|پانچ|five|behtareen|بہترین/i.test(text)) setStars(5);
-          else if (/chaar|چار|four|acha|اچھا/i.test(text)) setStars(4);
-          else if (/teen|تین|three|theek/i.test(text)) setStars(3);
-          else if (/do|دو|two/i.test(text)) setStars(2);
-          else if (/ek|aik|ایک|one|bura|برا/i.test(text)) setStars(1);
-        }
-      },
-      onError: (ur, en) => {
-        setListening(false);
-        recRef.current = null;
-        setError(language === 'ur' ? ur : en);
-      },
-      onEnd: () => {
-        setListening(false);
-        recRef.current = null;
-      },
-    });
+  const detectSpokenStars = (text: string) => {
+    if (mode !== 'rating') return;
+    const starMatch = text.match(/\b([1-5])\b/);
+    if (starMatch) setStars(Number(starMatch[1]));
+    else if (/paanch|پانچ|five|behtareen|بہترین/i.test(text)) setStars(5);
+    else if (/chaar|چار|four|acha|اچھا/i.test(text)) setStars(4);
+    else if (/teen|تین|three|theek/i.test(text)) setStars(3);
+    else if (/do|دو|two/i.test(text)) setStars(2);
+    else if (/ek|aik|ایک|one|bura|برا/i.test(text)) setStars(1);
   };
 
   const handleSubmitRating = async (e: React.FormEvent) => {
@@ -329,8 +292,8 @@ export const RatingDisputeModal: React.FC<RatingDisputeModalProps> = ({
             {resultMsg.flagged && (
               <p className="type-caption text-[#E5484D] bg-[#E5484D]/10 rounded-[12px] p-3">
                 {language === 'ur'
-                  ? 'حفاظتی جائزے کے لیے اس اکاؤنٹ کو ایڈمن ریویو کے لیے فلیگ کر دیا گیا ہے۔'
-                  : 'Account flagged for admin review and paused from matching until cleared.'}
+                  ? 'حفاظتی جائزے کے لیے اس اکاؤنٹ کو فلیگ کر دیا گیا ہے۔'
+                  : 'Account flagged for Trust safety review and paused from matching until cleared.'}
               </p>
             )}
           </div>
@@ -395,66 +358,34 @@ export const RatingDisputeModal: React.FC<RatingDisputeModalProps> = ({
             </>
           )}
 
-          {/* Mic Hero Capture for Voice Comment / Dispute Statement */}
-          <div className="flex flex-col items-center gap-2.5 py-1">
-            {listening && <Soundbars mode="listening" tone="ocean" size="md" />}
-            <button
-              type="button"
-              onClick={handleVoiceCapture}
-              aria-label={
-                listening
-                  ? language === 'ur'
-                    ? 'روکیں'
-                    : 'Stop listening'
-                  : language === 'ur'
-                    ? 'بول کر بیان کریں'
-                    : 'Speak'
-              }
-              className={`w-16 h-16 rounded-full flex items-center justify-center active:scale-[0.96] transition-all ${
-                listening ? 'bg-[#5DF9C0] text-[#292D3A]' : 'bg-[#3B1EFF] text-white'
-              }`}
-            >
-              {listening ? <Square className="w-6 h-6 fill-current" /> : <Mic className="w-7 h-7" strokeWidth={2} />}
-            </button>
-            <span className="type-caption text-[#292D3A]/65">
-              {listening
-                ? language === 'ur'
-                  ? 'سن رہا ہوں... روکنے کے لیے دبائیں'
-                  : 'Listening... tap to stop'
-                : language === 'ur'
-                  ? 'بول کر بیان کریں'
-                  : 'Tap to speak'}
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="trust-comment" className="block type-caption font-medium text-[#292D3A]">
-              {mode === 'rating'
+          <VoiceTextarea
+            id="trust-comment"
+            rows={4}
+            value={comment}
+            onChange={setComment}
+            onVoiceCommit={(raw) => detectSpokenStars(raw)}
+            language={language}
+            maxLength={500}
+            label={
+              mode === 'rating'
                 ? language === 'ur'
                   ? 'تبصرہ (اختیاری)'
                   : 'Comment (optional)'
                 : language === 'ur'
                   ? 'مسئلے کی تفصیل'
-                  : 'Describe the problem'}
-            </label>
-            <textarea
-              id="trust-comment"
-              rows={3}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              maxLength={500}
-              placeholder={
-                mode === 'rating'
-                  ? language === 'ur'
-                    ? 'مثلاً وقت پر آئے اور کام اچھا کیا...'
-                    : 'e.g. Arrived on time and did clean work...'
-                  : language === 'ur'
-                    ? 'مثلاً ادائیگی کم ملی یا وقت پر کام نہیں ہوا...'
-                    : 'e.g. Payment issue or work stopped early...'
-              }
-              className="w-full p-3.5 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-            />
-          </div>
+                  : 'Describe the problem'
+            }
+            promptText={language === 'ur' ? promptUr : promptEn}
+            placeholder={
+              mode === 'rating'
+                ? language === 'ur'
+                  ? 'مثلاً وقت پر آئے اور کام اچھا کیا...'
+                  : 'e.g. Arrived on time and did clean work...'
+                : language === 'ur'
+                  ? 'مثلاً ادائیگی کم ملی یا وقت پر کام نہیں ہوا...'
+                  : 'e.g. Payment issue or work stopped early...'
+            }
+          />
         </form>
       )}
     </BottomSheet>

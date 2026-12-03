@@ -12,15 +12,12 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import { buildSyntheticEmail, normalizePakistanPhone, padWorkerPin } from '../../shared/taxonomy.ts';
 import type { AppLanguage, ContractorProfileDoc, UserDoc, WorkerProfileDoc } from '../../shared/types.ts';
 
-const ADMIN_EMAIL = 'abdulhaseeb0825@gmail.com';
-
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   userDoc: UserDoc | null;
   workerProfile: WorkerProfileDoc | null;
   contractorProfile: ContractorProfileDoc | null;
   loading: boolean;
-  isAdmin: boolean;
   language: AppLanguage;
   setLanguage: (lang: AppLanguage) => void;
   signUpWorker: (params: { name: string; phone: string; pin: string }) => Promise<void>;
@@ -40,7 +37,6 @@ interface AuthContextValue {
     businessName?: string;
     city?: 'Karachi' | 'Lahore';
   }) => Promise<void>;
-  loginAdminGoogle: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -154,8 +150,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const isAdminEmail = fbUser.email?.toLowerCase() === ADMIN_EMAIL && fbUser.emailVerified;
-
       unsubUser = onSnapshot(
         doc(db, 'users', fbUser.uid),
         (snap) => {
@@ -183,15 +177,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 (err) => handleFirestoreError(err, OperationType.GET, `contractorProfiles/${fbUser.uid}`)
               );
             }
-          } else if (isAdminEmail) {
-            setUserDoc({
-              uid: fbUser.uid,
-              role: 'admin',
-              name: fbUser.displayName || 'Admin',
-              phone: '+923000000000',
-              language,
-              flagged: false,
-            });
           } else {
             setUserDoc(null);
           }
@@ -480,25 +465,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [language]
   );
 
-  const loginAdminGoogle = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    const email = (cred.user.email || '').toLowerCase();
-    if (email !== ADMIN_EMAIL || !cred.user.emailVerified) {
-      await signOut(auth);
-      throw new Error('This Google account is not authorized as an E Mazdoor Center Admin.');
-    }
-  }, []);
-
   const logout = useCallback(async () => {
     await signOut(auth);
     setUserDoc(null);
     setWorkerProfile(null);
     setContractorProfile(null);
   }, []);
-
-  const isAdmin = Boolean(
-    firebaseUser?.email?.toLowerCase() === ADMIN_EMAIL && firebaseUser.emailVerified
-  );
 
   return (
     <AuthContext.Provider
@@ -508,7 +480,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         workerProfile,
         contractorProfile,
         loading,
-        isAdmin,
         language,
         setLanguage,
         signUpWorker,
@@ -516,7 +487,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signUpContractor,
         loginContractor,
         continueWithGoogle,
-        loginAdminGoogle,
         logout,
       }}
     >

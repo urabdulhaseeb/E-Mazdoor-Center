@@ -8,25 +8,20 @@ import {
   HardHat,
   KeyRound,
   LogIn,
-  Mic,
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { t } from '../../shared/i18n.ts';
 import { CITIES } from '../../shared/taxonomy.ts';
-import { startBrowserRecognition } from '../lib/voice.ts';
 import { SpeakButton } from './SpeakButton.tsx';
 import { PWAInstallButton } from './PWAControls.tsx';
 import { PinBoxInput, Soundbars, triggerHaptic } from './ui/DesignSystem.tsx';
+import { VoiceInput } from './ui/VoiceField.tsx';
 
 type AuthScreenMode = 'landing' | 'worker_login' | 'worker_signup' | 'contractor_login' | 'contractor_signup';
 
-interface AuthScreensProps {
-  onOpenAdmin: () => void;
-}
-
-export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
+export const AuthScreens: React.FC = () => {
   const {
     language,
     setLanguage,
@@ -49,30 +44,12 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
-  const [listeningName, setListeningName] = useState(false);
   const [showForgotInfo, setShowForgotInfo] = useState(false);
   const [error, setError] = useState('');
 
   const resetForm = () => {
     setError('');
     setShowForgotInfo(false);
-  };
-
-  const handleVoiceName = () => {
-    triggerHaptic(18);
-    setError('');
-    setListeningName(true);
-    startBrowserRecognition(language, {
-      onFinal: (text) => {
-        setName(text.replace(/^mera naam\s+/i, '').trim());
-        setListeningName(false);
-      },
-      onError: (ur, en) => {
-        setError(language === 'ur' ? ur : en);
-        setListeningName(false);
-      },
-      onEnd: () => setListeningName(false),
-    });
   };
 
   const handleWorkerLogin = async (e: React.FormEvent) => {
@@ -254,8 +231,8 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
             </button>
           </div>
 
-          {/* Quiet Footer Links */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+          {/* Quiet Footer Link */}
+          <div className="flex items-center justify-center pt-2">
             <button
               type="button"
               onClick={() => {
@@ -265,14 +242,6 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
               className="min-h-[44px] px-2 type-caption font-medium text-[#3B1EFF] hover:underline"
             >
               {language === 'ur' ? 'پہلے سے اکاؤنٹ ہے؟ لاگ ان کریں' : 'Already have an account? Login'}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="min-h-[44px] px-2 type-caption text-[#292D3A]/65 hover:text-[#292D3A]"
-            >
-              {t('adminPanel', language)}
             </button>
           </div>
         </main>
@@ -377,53 +346,31 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
                 className="space-y-5"
               >
                 {screen === 'worker_signup' && (
-                  <div className="space-y-2">
-                    <label htmlFor="worker-name" className="block type-caption font-medium text-[#292D3A]">
-                      {t('fullName', language)}
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        id="worker-name"
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder={language === 'ur' ? 'مثلاً محمد طارق' : 'e.g. Muhammad Tariq'}
-                        className="flex-1 min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleVoiceName}
-                        disabled={listeningName}
-                        className={`min-h-[56px] px-4 rounded-[16px] type-caption font-medium inline-flex items-center gap-2 shrink-0 active:scale-[0.98] transition-all ${
-                          listeningName
-                            ? 'bg-[#5DF9C0] text-[#292D3A]'
-                            : 'bg-[#3B1EFF]/10 text-[#3B1EFF]'
-                        }`}
-                      >
-                        <Mic className="w-5 h-5" strokeWidth={2} />
-                        <span>{listeningName ? (language === 'ur' ? 'سن رہا...' : '...') : t('speakName', language)}</span>
-                      </button>
-                    </div>
-                  </div>
+                  <VoiceInput
+                    id="worker-name"
+                    label={t('fullName', language)}
+                    promptText={language === 'ur' ? 'اپنا پورا نام بولیں یا لکھیں' : 'Speak or type your full name'}
+                    value={name}
+                    onChange={(v) => setName(v.replace(/^mera naam\s+/i, ''))}
+                    language={language}
+                    required
+                    placeholder={language === 'ur' ? 'مثلاً محمد طارق' : 'e.g. Muhammad Tariq'}
+                  />
                 )}
 
-                <div className="space-y-2">
-                  <label htmlFor="worker-phone" className="block type-caption font-medium text-[#292D3A]">
-                    {t('phone', language)}
-                  </label>
-                  <input
-                    id="worker-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    dir="ltr"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="03001234567"
-                    className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body tabular-nums placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-                  />
-                </div>
+                <VoiceInput
+                  id="worker-phone"
+                  label={t('phone', language)}
+                  promptText={language === 'ur' ? 'اپنا پاکستانی موبائل نمبر بولیں یا لکھیں' : 'Speak or enter your Pakistani phone number'}
+                  type="tel"
+                  voiceMode="phone"
+                  dir="ltr"
+                  required
+                  value={phone}
+                  onChange={setPhone}
+                  language={language}
+                  placeholder="03001234567"
+                />
 
                 <PinBoxInput
                   id="worker-pin"
@@ -475,34 +422,26 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
               >
                 {screen === 'contractor_signup' && (
                   <>
-                    <div className="space-y-2">
-                      <label htmlFor="contractor-name" className="block type-caption font-medium text-[#292D3A]">
-                        {t('fullName', language)}
-                      </label>
-                      <input
-                        id="contractor-name"
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder={language === 'ur' ? 'مثلاً حاجی سلیم' : 'e.g. Haji Saleem'}
-                        className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-                      />
-                    </div>
+                    <VoiceInput
+                      id="contractor-name"
+                      label={t('fullName', language)}
+                      promptText={language === 'ur' ? 'اپنا پورا نام بولیں یا لکھیں' : 'Speak or enter your full name'}
+                      required
+                      value={name}
+                      onChange={setName}
+                      language={language}
+                      placeholder={language === 'ur' ? 'مثلاً حاجی سلیم' : 'e.g. Haji Saleem'}
+                    />
 
-                    <div className="space-y-2">
-                      <label htmlFor="contractor-biz" className="block type-caption font-medium text-[#292D3A]">
-                        {t('businessName', language)}
-                      </label>
-                      <input
-                        id="contractor-biz"
-                        type="text"
-                        value={businessName}
-                        onChange={(e) => setBusinessName(e.target.value)}
-                        placeholder={language === 'ur' ? 'مثلاً المدینہ بلڈرز' : 'e.g. Al-Madina Builders'}
-                        className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-                      />
-                    </div>
+                    <VoiceInput
+                      id="contractor-biz"
+                      label={t('businessName', language)}
+                      promptText={language === 'ur' ? 'اپنی کمپنی یا کاروبار کا نام بولیں یا لکھیں' : 'Speak or enter your business name'}
+                      value={businessName}
+                      onChange={setBusinessName}
+                      language={language}
+                      placeholder={language === 'ur' ? 'مثلاً المدینہ بلڈرز' : 'e.g. Al-Madina Builders'}
+                    />
 
                     <div className="space-y-2">
                       <label className="block type-caption font-medium text-[#292D3A]">{t('city', language)}</label>
@@ -532,22 +471,19 @@ export const AuthScreens: React.FC<AuthScreensProps> = ({ onOpenAdmin }) => {
                   </>
                 )}
 
-                <div className="space-y-2">
-                  <label htmlFor="contractor-phone" className="block type-caption font-medium text-[#292D3A]">
-                    {t('phone', language)}
-                  </label>
-                  <input
-                    id="contractor-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    dir="ltr"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="03009876543"
-                    className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body tabular-nums placeholder:text-[#292D3A]/40 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF] transition-all"
-                  />
-                </div>
+                <VoiceInput
+                  id="contractor-phone"
+                  label={t('phone', language)}
+                  promptText={language === 'ur' ? 'اپنا پاکستانی موبائل نمبر بولیں یا لکھیں' : 'Speak or enter your Pakistani phone number'}
+                  type="tel"
+                  voiceMode="phone"
+                  dir="ltr"
+                  required
+                  value={phone}
+                  onChange={setPhone}
+                  language={language}
+                  placeholder="03009876543"
+                />
 
                 <div className="space-y-2">
                   <label htmlFor="contractor-pass" className="block type-caption font-medium text-[#292D3A]">

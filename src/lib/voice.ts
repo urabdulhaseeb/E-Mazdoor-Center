@@ -1,10 +1,11 @@
 import { auth } from './firebase.ts';
+import { apiFetch } from './api.ts';
 import type { AppLanguage } from '../../shared/types.ts';
 
-export type VoiceState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error';
+export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'error';
 
 /**
- * Plays Urdu or English instructions aloud via Web Speech Synthesis.
+ * Plays Urdu or English text aloud via Web Speech Synthesis.
  */
 export function speakText(
   text: string,
@@ -26,7 +27,7 @@ export function speakText(
         voices.find((v) => v.lang.toLowerCase().includes('pk'));
       if (preferred) utterance.voice = preferred;
       utterance.lang = preferred?.lang || 'ur-PK';
-      utterance.rate = 0.95;
+      utterance.rate = 0.96;
     } else {
       const preferred =
         voices.find((v) => v.lang.toLowerCase().startsWith('en-pk')) ||
@@ -51,7 +52,218 @@ export function stopSpeaking(): void {
   }
 }
 
-// ================= BROWSER SPEECH RECOGNITION FALLBACK =================
+// ================= URDU / ENGLISH SPOKEN NUMBER & PHONE PARSING =================
+
+const URDU_DIGIT_MAP: Record<string, string> = {
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+};
+
+export function normalizeDigits(raw: string): string {
+  return raw.replace(/[۰-۹٠-٩]/g, (ch) => URDU_DIGIT_MAP[ch] ?? ch);
+}
+
+const SMALL_NUMBER_WORDS: Record<string, number> = {
+  zero: 0,
+  sifr: 0,
+  صفر: 0,
+  ek: 1,
+  aik: 1,
+  one: 1,
+  ایک: 1,
+  do: 2,
+  two: 2,
+  دو: 2,
+  teen: 3,
+  three: 3,
+  تین: 3,
+  chaar: 4,
+  char: 4,
+  four: 4,
+  چار: 4,
+  paanch: 5,
+  panch: 5,
+  five: 5,
+  پانچ: 5,
+  chhe: 6,
+  che: 6,
+  chay: 6,
+  six: 6,
+  چھ: 6,
+  saat: 7,
+  sat: 7,
+  seven: 7,
+  سات: 7,
+  aath: 8,
+  ath: 8,
+  eight: 8,
+  آٹھ: 8,
+  nau: 9,
+  no: 9,
+  nine: 9,
+  نو: 9,
+  das: 10,
+  ten: 10,
+  دس: 10,
+  gyarah: 11,
+  eleven: 11,
+  گیارہ: 11,
+  barah: 12,
+  bara: 12,
+  twelve: 12,
+  بارہ: 12,
+  terah: 13,
+  thirteen: 13,
+  تیرہ: 13,
+  chaudah: 14,
+  fourteen: 14,
+  چودہ: 14,
+  pandrah: 15,
+  pandra: 15,
+  fifteen: 15,
+  پندرہ: 15,
+  solah: 16,
+  sixteen: 16,
+  سولہ: 16,
+  satrah: 17,
+  seventeen: 17,
+  سترہ: 17,
+  atharah: 18,
+  eighteen: 18,
+  اٹھارہ: 18,
+  unnees: 19,
+  nineteen: 19,
+  انیس: 19,
+  bees: 20,
+  twenty: 20,
+  بیس: 20,
+  pachees: 25,
+  پچیس: 25,
+  tees: 30,
+  thirty: 30,
+  تیس: 30,
+  chaalees: 40,
+  chalis: 40,
+  forty: 40,
+  چالیس: 40,
+  pachaas: 50,
+  pachas: 50,
+  fifty: 50,
+  پچاس: 50,
+};
+
+/**
+ * Extracts a numeric value from Urdu, Roman Urdu, or English speech (e.g. "saarhe teen hazaar" -> 3500).
+ */
+export function parseSpokenNumber(raw: string): number | null {
+  const normalized = normalizeDigits(raw).trim();
+  if (!normalized) return null;
+
+  // Direct numeric match like "3,500" or "2500" or "12"
+  const directMatch = normalized.replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+  if (directMatch) {
+    const val = Number(directMatch[0]);
+    if (Number.isFinite(val)) {
+      // Handle spoken hybrid like "3 hazaar 500" or "2.5 thousand"
+      const lower = normalized.toLowerCase();
+      if (val < 100 && /(hazaar|hazar|thousand|ہزار)/.test(lower)) {
+        const rest = normalized.replace(directMatch[0], '');
+        const secondMatch = rest.replace(/,/g, '').match(/\d+/);
+        const extra = secondMatch ? Number(secondMatch[0]) : 0;
+        const base = val * 1000;
+        if (extra > 0 && extra < 1000) return Math.round(base + extra);
+        if (/(paanch sau|panch sau|پانچ سو|500)/.test(lower)) return Math.round(base + 500);
+        return Math.round(base);
+      }
+      if (val < 20 && /(sau|so|hundred|سو)/.test(lower)) {
+        return Math.round(val * 100);
+      }
+      return Math.round(val);
+    }
+  }
+
+  const lower = normalized.toLowerCase().replace(/[^\w\u0600-\u06FF\s]/g, ' ');
+  const tokens = lower.split(/\s+/).filter(Boolean);
+
+  // Common Pakistani wage shortcuts
+  if (/(derh|dearh|ڈیڑھ)/.test(lower) && /(hazaar|hazar|ہزار)/.test(lower)) return 1500;
+  if (/(dhaai|dhai|ڈھائی)/.test(lower) && /(hazaar|hazar|ہزار)/.test(lower)) return 2500;
+  if (/(saarhe|sarhe|saade|sade|ساڑھے)/.test(lower)) {
+    for (const tok of tokens) {
+      const base = SMALL_NUMBER_WORDS[tok];
+      if (base !== undefined && base >= 1 && base <= 20) {
+        if (/(hazaar|hazar|thousand|ہزار)/.test(lower)) return Math.round((base + 0.5) * 1000);
+        if (/(sau|hundred|سو)/.test(lower)) return Math.round((base + 0.5) * 100);
+      }
+    }
+  }
+
+  let total = 0;
+  let current = 0;
+  let found = false;
+
+  for (const tok of tokens) {
+    if (tok === 'hazaar' || tok === 'hazar' || tok === 'thousand' || tok === 'ہزار') {
+      total += (current || 1) * 1000;
+      current = 0;
+      found = true;
+    } else if (tok === 'sau' || tok === 'hundred' || tok === 'سو') {
+      current = (current || 1) * 100;
+      found = true;
+    } else if (SMALL_NUMBER_WORDS[tok] !== undefined) {
+      current += SMALL_NUMBER_WORDS[tok];
+      found = true;
+    }
+  }
+
+  return found ? total + current : null;
+}
+
+/**
+ * Extracts phone digits from spoken digits (Urdu, Roman Urdu, or English).
+ */
+export function extractSpokenPhone(raw: string): string {
+  const normalized = normalizeDigits(raw).toLowerCase();
+  const tokens = normalized.replace(/[^\w\u0600-\u06FF\s+]/g, ' ').split(/\s+/).filter(Boolean);
+  let out = '';
+
+  for (const tok of tokens) {
+    if (/^\+?\d+$/.test(tok)) {
+      out += tok;
+    } else if (SMALL_NUMBER_WORDS[tok] !== undefined && SMALL_NUMBER_WORDS[tok] <= 9) {
+      out += String(SMALL_NUMBER_WORDS[tok]);
+    } else if (tok === 'o' || tok === 'oh') {
+      out += '0';
+    } else if (tok === 'double' || tok === 'ڈبل') {
+      // handled simply by repeating next digit if needed; keep fast
+    }
+  }
+
+  if (!out) {
+    out = normalized.replace(/[^\d+]/g, '');
+  }
+  return out.slice(0, 14);
+}
+
+// ================= FAST INLINE VOICE DICTATION (BROWSER STT + GEMINI FALLBACK) =================
 
 interface BrowserSpeechRecognition {
   lang: string;
@@ -78,7 +290,7 @@ export function startBrowserRecognition(
     onStart?: () => void;
     onInterim?: (text: string) => void;
     onFinal: (text: string, confidence: number) => void;
-    onError: (messageUr: string, messageEn: string, denied?: boolean) => void;
+    onError: (messageUr: string, messageEn: string, denied?: boolean, code?: string) => void;
     onEnd?: () => void;
   }
 ): { stop: () => void } | null {
@@ -89,11 +301,15 @@ export function startBrowserRecognition(
   const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
   if (!Ctor) {
     callbacks.onError(
-      'اس براؤزر میں آواز کی سہولت دستیاب نہیں، براہ کرم نیچے ٹائپ کریں یا بٹن استعمال کریں۔',
-      'Browser speech recognition is unavailable. Please type or use tap buttons below.'
+      'اس براؤزر میں براہ راست آواز دستیاب نہیں۔',
+      'Browser speech recognition is unavailable.',
+      false,
+      'not-supported'
     );
     return null;
   }
+
+  stopSpeaking();
 
   const rec = new Ctor();
   rec.lang = lang === 'ur' ? 'ur-PK' : 'en-US';
@@ -101,64 +317,82 @@ export function startBrowserRecognition(
   rec.continuous = false;
   rec.maxAlternatives = 1;
 
-  let receivedFinal = false;
+  let latestTranscript = '';
+  let sentFinal = false;
 
   rec.onstart = () => callbacks.onStart?.();
 
   rec.onresult = (event) => {
     let interim = '';
     let finalText = '';
-    let confidence = 0.85;
+    let confidence = 0.9;
     for (let i = 0; i < event.results.length; i++) {
       const res = event.results[i];
       if (res.isFinal) {
         finalText += res[0].transcript;
-        confidence = res[0].confidence || 0.85;
+        confidence = res[0].confidence || 0.9;
       } else {
         interim += res[0].transcript;
       }
     }
-    if (interim) callbacks.onInterim?.(interim.trim());
+    const combined = (finalText + ' ' + interim).trim();
+    if (combined) {
+      latestTranscript = combined;
+      callbacks.onInterim?.(combined);
+    }
     if (finalText.trim()) {
-      receivedFinal = true;
+      sentFinal = true;
       callbacks.onFinal(finalText.trim(), confidence);
     }
   };
 
   rec.onerror = (ev) => {
-    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+    if (ev.error === 'not-allowed') {
       callbacks.onError(
-        'مائیک کی اجازت نہیں ملی۔ براہ کرم براؤزر سیٹنگ میں مائیک آن کریں یا نیچے بٹن سے کام جاری رکھیں۔',
-        'Microphone permission denied. Please enable mic access or use the tap/text fallback below.',
-        true
+        'مائیک کی اجازت نہیں ملی۔ براؤزر میں مائیک آن کریں یا ٹائپ کریں۔',
+        'Microphone permission denied. Please enable mic access or type.',
+        true,
+        ev.error
       );
     } else if (ev.error === 'no-speech') {
       callbacks.onError(
-        'آواز سنائی نہیں دی۔ براہ کرم مائیک دبا کر دوبارہ بولیں۔',
-        'No speech heard. Please tap the mic and speak clearly.'
+        'آواز سنائی نہیں دی۔ دوبارہ مائیک دبا کر بولیں۔',
+        'No speech heard. Tap the mic and speak clearly.',
+        false,
+        ev.error
       );
+    } else if (ev.error === 'aborted') {
+      // User intentionally tapped stop — commit any interim text if present
+      if (!sentFinal && latestTranscript.trim()) {
+        sentFinal = true;
+        callbacks.onFinal(latestTranscript.trim(), 0.85);
+      }
     } else {
       callbacks.onError(
-        'آواز سننے میں دشواری آئی۔ براہ کرم دوبارہ بولیں یا نیچے لکھیں۔',
-        `Voice capture issue (${ev.error}). Please retry or type below.`
+        'آواز سننے میں دشواری آئی۔ دوبارہ کوشش کریں یا ٹائپ کریں۔',
+        `Voice capture issue (${ev.error}). Please retry or type.`,
+        false,
+        ev.error
       );
     }
   };
 
   rec.onend = () => {
-    if (!receivedFinal) {
-      callbacks.onEnd?.();
-    } else {
-      callbacks.onEnd?.();
+    if (!sentFinal && latestTranscript.trim()) {
+      sentFinal = true;
+      callbacks.onFinal(latestTranscript.trim(), 0.85);
     }
+    callbacks.onEnd?.();
   };
 
   try {
     rec.start();
   } catch {
     callbacks.onError(
-      'مائیک شروع نہیں ہو سکا۔ نیچے ٹائپ کر کے بھیجیں۔',
-      'Could not start microphone. Please use the text box below.'
+      'مائیک شروع نہیں ہو سکا۔ براہ کرم ٹائپ کریں۔',
+      'Could not start microphone. Please type instead.',
+      false,
+      'start-failed'
     );
     return null;
   }
@@ -174,227 +408,209 @@ export function startBrowserRecognition(
   };
 }
 
-// ================= GEMINI LIVE API WEBSOCKET CLIENT (16kHz IN / 24kHz OUT) =================
-
-function float32ToPcm16Base64(float32: Float32Array): string {
-  const buf = new ArrayBuffer(float32.length * 2);
-  const view = new DataView(buf);
-  for (let i = 0; i < float32.length; i++) {
-    const s = Math.max(-1, Math.min(1, float32[i]));
-    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  const bytes = new Uint8Array(buf);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = res.indexOf(',');
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Failed to read audio'));
+    reader.readAsDataURL(blob);
+  });
 }
 
-function pcm24kBase64ToFloat32(base64: string): Float32Array {
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
+function startRecorderFallback(
+  lang: AppLanguage,
+  fieldHint: string | undefined,
+  callbacks: {
+    onStart?: () => void;
+    onTranscribing?: () => void;
+    onFinal: (text: string) => void;
+    onError: (messageUr: string, messageEn: string, denied?: boolean) => void;
+    onEnd?: () => void;
   }
-  const view = new DataView(bytes.buffer);
-  const samples = new Float32Array(bytes.byteLength / 2);
-  for (let i = 0; i < samples.length; i++) {
-    samples[i] = view.getInt16(i * 2, true) / 32768;
-  }
-  return samples;
-}
+): { stop: () => void } {
+  let recorder: MediaRecorder | null = null;
+  let stream: MediaStream | null = null;
+  let autoStopTimer: number | null = null;
+  let stopped = false;
 
-export interface LiveSessionCallbacks {
-  onStateChange: (state: VoiceState) => void;
-  onUserTranscript: (text: string) => void;
-  onAgentTranscript: (text: string) => void;
-  onFallbackNeeded: (reason: string) => void;
-}
-
-export class GeminiLiveVoiceClient {
-  private ws: WebSocket | null = null;
-  private inputCtx: AudioContext | null = null;
-  private outputCtx: AudioContext | null = null;
-  private stream: MediaStream | null = null;
-  private processor: ScriptProcessorNode | null = null;
-  private nextStartTime = 0;
-  private closed = false;
-
-  async start(
-    mode: 'onboarding' | 'job_intake' | 'negotiation' | 'trust',
-    contextPrompt: string,
-    callbacks: LiveSessionCallbacks
-  ): Promise<boolean> {
-    this.closed = false;
-    callbacks.onStateChange('connecting');
-
-    const user = auth.currentUser;
-    if (!user) {
-      callbacks.onFallbackNeeded('Not signed in');
-      return false;
+  const cleanupStream = () => {
+    if (autoStopTimer !== null) {
+      window.clearTimeout(autoStopTimer);
+      autoStopTimer = null;
     }
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+  };
 
-    let token = '';
-    try {
-      token = await user.getIdToken(true);
-    } catch {
-      callbacks.onFallbackNeeded('Token unavailable');
-      return false;
+  void (async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      callbacks.onError(
+        'اس براؤزر میں مائیک ریکارڈنگ دستیاب نہیں، براہ کرم ٹائپ کریں۔',
+        'Voice recording is unavailable in this browser. Please type.',
+        false
+      );
+      callbacks.onEnd?.();
+      return;
     }
 
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
-      callbacks.onFallbackNeeded('Microphone permission denied');
-      return false;
-    }
+      stopSpeaking();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (stopped) {
+        cleanupStream();
+        callbacks.onEnd?.();
+        return;
+      }
 
-    return new Promise<boolean>((resolve) => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
-      this.ws = ws;
-      let resolved = false;
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
 
-      const timeout = window.setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          this.stop();
-          callbacks.onFallbackNeeded('Live voice timeout');
-          resolve(false);
-        }
-      }, 6500);
+      recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
 
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'init', token, mode, contextPrompt }));
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
 
-      ws.onmessage = (event) => {
+      recorder.onstop = async () => {
+        const mimeType = recorder?.mimeType || preferredMime || 'audio/webm';
+        cleanupStream();
+        if (chunks.length === 0) {
+          callbacks.onEnd?.();
+          return;
+        }
+        callbacks.onTranscribing?.();
         try {
-          const msg = JSON.parse(event.data as string) as {
-            type: string;
-            text?: string;
-            data?: string;
-            error?: string;
-            fallbackRecommended?: boolean;
-          };
-          if (msg.type === 'ready') {
-            window.clearTimeout(timeout);
-            if (!resolved) {
-              resolved = true;
-              this.beginAudioCapture();
-              callbacks.onStateChange('listening');
-              resolve(true);
-            }
-          } else if (msg.type === 'input_transcript' && msg.text) {
-            callbacks.onUserTranscript(msg.text);
-          } else if (msg.type === 'output_transcript' && msg.text) {
-            callbacks.onAgentTranscript(msg.text);
-          } else if (msg.type === 'audio' && msg.data) {
-            callbacks.onStateChange('speaking');
-            this.playOutputChunk(msg.data);
-          } else if (msg.type === 'turn_complete') {
-            callbacks.onStateChange('listening');
-          } else if (msg.type === 'interrupted') {
-            this.nextStartTime = 0;
-          } else if (msg.type === 'error') {
-            window.clearTimeout(timeout);
-            this.stop();
-            callbacks.onFallbackNeeded(msg.error || 'Live API unavailable');
-            if (!resolved) {
-              resolved = true;
-              resolve(false);
-            }
+          const blob = new Blob(chunks, { type: mimeType });
+          const audioBase64 = await blobToBase64(blob);
+          const resp = await apiFetch<{ text: string }>('/api/voice/transcribe', {
+            method: 'POST',
+            body: JSON.stringify({ audioBase64, mimeType, language: lang, fieldHint }),
+          });
+          if (resp.text?.trim()) {
+            callbacks.onFinal(resp.text.trim());
+          } else {
+            callbacks.onError(
+              'آواز صاف سمجھ نہیں آئی، دوبارہ بولیں۔',
+              'Could not clearly hear speech. Please try again.'
+            );
           }
         } catch {
-          // ignore malformed messages
+          callbacks.onError(
+            'آواز پروسیس نہیں ہو سکی، براہ کرم دوبارہ کوشش کریں یا ٹائپ کریں۔',
+            'Voice transcription failed. Please retry or type.'
+          );
+        } finally {
+          callbacks.onEnd?.();
         }
       };
 
-      ws.onerror = () => {
-        window.clearTimeout(timeout);
-        this.stop();
-        callbacks.onFallbackNeeded('Live WebSocket error');
-        if (!resolved) {
-          resolved = true;
-          resolve(false);
+      recorder.start();
+      callbacks.onStart?.();
+
+      // Auto-stop after 10 seconds so recording stays snappy
+      autoStopTimer = window.setTimeout(() => {
+        if (recorder && recorder.state === 'recording') {
+          recorder.stop();
         }
-      };
+      }, 10000);
+    } catch {
+      cleanupStream();
+      callbacks.onError(
+        'مائیک کی اجازت نہیں ملی۔ براؤزر میں مائیک آن کریں یا ٹائپ کریں۔',
+        'Microphone permission denied. Please enable mic access or type.',
+        true
+      );
+      callbacks.onEnd?.();
+    }
+  })();
 
-      ws.onclose = () => {
-        window.clearTimeout(timeout);
-        if (!this.closed && !resolved) {
-          resolved = true;
-          callbacks.onFallbackNeeded('Live connection closed');
-          resolve(false);
+  return {
+    stop: () => {
+      stopped = true;
+      if (recorder && recorder.state === 'recording') {
+        try {
+          recorder.stop();
+        } catch {
+          cleanupStream();
+          callbacks.onEnd?.();
         }
-      };
-    });
+      } else {
+        cleanupStream();
+      }
+    },
+  };
+}
+
+/**
+ * Unified fast voice dictation for inline form fields:
+ * 1) Uses instant browser SpeechRecognition with real-time interim streaming into the field.
+ * 2) Automatically falls back to MediaRecorder + /api/voice/transcribe (Gemini) when browser STT
+ *    is unsupported or fails with a service/network error (for authenticated sessions).
+ */
+export function startFastVoiceDictation(
+  lang: AppLanguage,
+  callbacks: {
+    fieldHint?: string;
+    onStart?: () => void;
+    onInterim?: (text: string) => void;
+    onTranscribing?: () => void;
+    onFinal: (text: string) => void;
+    onError: (messageUr: string, messageEn: string, denied?: boolean) => void;
+    onEnd?: () => void;
+  }
+): { stop: () => void } {
+  let activeHandle: { stop: () => void } | null = null;
+  let switchedToFallback = false;
+
+  const canUseServerFallback = () => Boolean(auth.currentUser);
+
+  if (!isBrowserSpeechRecognitionSupported()) {
+    if (canUseServerFallback()) {
+      activeHandle = startRecorderFallback(lang, callbacks.fieldHint, callbacks);
+      return { stop: () => activeHandle?.stop() };
+    }
+    callbacks.onError(
+      'اس براؤزر میں آواز دستیاب نہیں، براہ کرم ٹائپ کریں۔',
+      'Voice input is unavailable in this browser. Please type.'
+    );
+    callbacks.onEnd?.();
+    return { stop: () => {} };
   }
 
-  private beginAudioCapture() {
-    if (!this.stream || !this.ws) return;
-    this.inputCtx = new AudioContext({ sampleRate: 16000 });
-    this.outputCtx = new AudioContext({ sampleRate: 24000 });
-    const source = this.inputCtx.createMediaStreamSource(this.stream);
-    this.processor = this.inputCtx.createScriptProcessor(4096, 1, 1);
-    source.connect(this.processor);
-    this.processor.connect(this.inputCtx.destination);
-    this.processor.onaudioprocess = (e) => {
-      if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      const pcmBase64 = float32ToPcm16Base64(e.inputBuffer.getChannelData(0));
-      this.ws.send(JSON.stringify({ type: 'audio', data: pcmBase64 }));
-    };
-  }
+  activeHandle = startBrowserRecognition(lang, {
+    onStart: callbacks.onStart,
+    onInterim: callbacks.onInterim,
+    onFinal: (text) => callbacks.onFinal(text),
+    onError: (ur, en, denied, code) => {
+      const shouldFallback =
+        !denied &&
+        canUseServerFallback() &&
+        (code === 'service-not-allowed' || code === 'network' || code === 'not-supported' || code === 'start-failed');
+      if (shouldFallback && !switchedToFallback) {
+        switchedToFallback = true;
+        activeHandle = startRecorderFallback(lang, callbacks.fieldHint, callbacks);
+        return;
+      }
+      callbacks.onError(ur, en, denied);
+    },
+    onEnd: () => {
+      if (!switchedToFallback) {
+        callbacks.onEnd?.();
+      }
+    },
+  });
 
-  private playOutputChunk(base64Pcm: string) {
-    if (!this.outputCtx) return;
-    const samples = pcm24kBase64ToFloat32(base64Pcm);
-    const buffer = this.outputCtx.createBuffer(1, samples.length, 24000);
-    buffer.getChannelData(0).set(samples);
-    const source = this.outputCtx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.outputCtx.destination);
-    const now = this.outputCtx.currentTime;
-    if (this.nextStartTime < now) {
-      this.nextStartTime = now + 0.04;
-    }
-    source.start(this.nextStartTime);
-    this.nextStartTime += buffer.duration;
-  }
-
-  stop() {
-    this.closed = true;
-    try {
-      this.processor?.disconnect();
-    } catch {
-      // ignore
-    }
-    this.processor = null;
-    try {
-      this.stream?.getTracks().forEach((t) => t.stop());
-    } catch {
-      // ignore
-    }
-    this.stream = null;
-    try {
-      void this.inputCtx?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      void this.outputCtx?.close();
-    } catch {
-      // ignore
-    }
-    this.inputCtx = null;
-    this.outputCtx = null;
-    try {
-      this.ws?.close();
-    } catch {
-      // ignore
-    }
-    this.ws = null;
-  }
+  return {
+    stop: () => activeHandle?.stop(),
+  };
 }

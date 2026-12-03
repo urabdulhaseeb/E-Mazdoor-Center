@@ -3,7 +3,6 @@ import {
   ArrowUp,
   Bookmark,
   Compass,
-  Mic,
   Search,
   SlidersHorizontal,
   X,
@@ -13,7 +12,6 @@ import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
 import { apiFetch } from '../../lib/api.ts';
 import { toggleSavedJobBookmark } from '../../lib/firestoreData.ts';
-import { startBrowserRecognition } from '../../lib/voice.ts';
 import {
   CITIES,
   getSkillLabel,
@@ -33,6 +31,7 @@ import {
   toMillis,
 } from '../../../shared/marketplace.ts';
 import { BottomSheet, EmptyState, triggerHaptic } from '../ui/DesignSystem.tsx';
+import { VoiceInput } from '../ui/VoiceField.tsx';
 import { ListingCard } from './ListingCard.tsx';
 
 interface ExploreFeedProps {
@@ -64,7 +63,7 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
 
   const [feedTab, setFeedTab] = useState<FeedTab>('for_you');
   const [searchQuery, setSearchQuery] = useState('');
-  const [voiceSearching, setVoiceSearching] = useState(false);
+  const [liveError, setLiveError] = useState('');
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterCity, setFilterCity] = useState<'all' | 'Karachi' | 'Lahore'>('all');
@@ -78,7 +77,6 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
   const [newArrivalsCount, setNewArrivalsCount] = useState(0);
   const knownLiveIdsRef = useRef<Set<string>>(new Set());
   const firstSnapshotRef = useRef(true);
-  const recRef = useRef<{ stop: () => void } | null>(null);
 
   // Load offline cached feed immediately for instant paint
   useEffect(() => {
@@ -112,14 +110,25 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
       .finally(() => setLoading(false));
   }, []);
 
-  // Real-time Firestore listener on open jobs
+  // Real-time Firestore listener on all active contractor listings
   useEffect(() => {
-    const q = query(collection(db, 'jobs'), where('status', '==', 'open'));
+    const q = query(
+      collection(db, 'jobs'),
+      where('status', 'in', ['open', 'matching', 'partially_filled'])
+    );
     const unsub = onSnapshot(
       q,
       (snap) => {
+        setLiveError('');
         const docs = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<JobDoc, 'id'>) }))
+          .map((d) => {
+            const raw = d.data() as Omit<JobDoc, 'id'>;
+            return {
+              id: d.id,
+              ...raw,
+              createdAt: raw.createdAt || new Date().toISOString(),
+            } as JobDoc;
+          })
           .filter((j) => !isListingExpired(j) && j.riskFlag !== 'high');
 
         if (firstSnapshotRef.current) {
@@ -140,12 +149,18 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
         setLiveJobs(docs);
         setLoading(false);
       },
-      () => {
+      (err) => {
+        console.warn('Explore live jobs listener error:', err);
+        setLiveError(
+          language === 'ur'
+            ? 'لائیو اشتہارات لوڈ ہونے میں عارضی مسئلہ آیا، دوبارہ کوشش جاری ہے۔'
+            : 'Temporary issue loading live contractor listings.'
+        );
         setLoading(false);
       }
     );
     return () => unsub();
-  }, []);
+  }, [language]);
 
   // Real-time savedJobs bookmarks
   useEffect(() => {
@@ -177,7 +192,9 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
     for (const j of seededJobs) {
       if (!map.has(j.id)) map.set(j.id, j);
     }
-    return Array.from(map.values()).filter((j) => j.status === 'open' && !isListingExpired(j));
+    return Array.from(map.values()).filter(
+      (j) => ['open', 'matching', 'partially_filled'].includes(j.status) && !isListingExpired(j)
+    );
   }, [liveJobs, seededJobs]);
 
   const scoredAndFiltered = useMemo(() => {
@@ -220,7 +237,11 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
         if (sortBy === 'nearest') {
           return a.fit.distanceKm - b.fit.distanceKm;
         }
-        return b.fit.score - a.fit.score;
+        // On For You, prioritize real live contractor listings ahead of demo placeholders when scores are close
+        const liveDiff = (b.job.isDemo ? 0 : 1) - (a.job.isDemo ? 0 : 1);
+        if (liveDiff !== 0 && Math.abs(b.fit.score - a.fit.score) <= 15) return liveDiff;
+        if (b.fit.score !== a.fit.score) return b.fit.score - a.fit.score;
+        return toMillis(b.job.createdAt) - toMillis(a.job.createdAt);
       });
   }, [
     mergedJobs,
@@ -250,23 +271,6 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
     setFilterUrgentOnly(false);
     setFilterMealsOnly(false);
     setSearchQuery('');
-  };
-
-  const handleVoiceSearch = () => {
-    if (voiceSearching) {
-      recRef.current?.stop();
-      setVoiceSearching(false);
-      return;
-    }
-    setVoiceSearching(true);
-    recRef.current = startBrowserRecognition(language, {
-      onFinal: (txt) => {
-        setVoiceSearching(false);
-        setSearchQuery(txt);
-      },
-      onError: () => setVoiceSearching(false),
-      onEnd: () => setVoiceSearching(false),
-    });
   };
 
   const handleToggleSave = async (jobId: string) => {
@@ -309,37 +313,33 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
         </div>
       )}
 
-      {/* Search Bar with Voice Mic & Filter Button */}
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1">
-          <Search className="w-5 h-5 text-[#292D3A]/45 absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" strokeWidth={2} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={language === 'ur' ? 'علاقہ یا کام تلاش کریں...' : 'Search area, skill, or title...'}
-            className="w-full min-h-[54px] ps-11 pe-12 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-caption focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
-          />
-          <button
-            type="button"
-            onClick={handleVoiceSearch}
-            aria-label="Voice search"
-            className={`w-10 h-10 rounded-full absolute top-1/2 -translate-y-1/2 end-1.5 flex items-center justify-center ${
-              voiceSearching ? 'bg-[#5DF9C0] text-[#292D3A]' : 'text-[#3B1EFF] hover:bg-[#D7E8FA]/60'
-            }`}
-          >
-            <Mic className="w-5 h-5" strokeWidth={2} />
-          </button>
+      {liveError && (
+        <div role="alert" className="p-3 rounded-[14px] bg-[#E5484D]/10 text-[#E5484D] type-caption font-medium">
+          {liveError}
         </div>
+      )}
+
+      {/* Search Bar with Inline Mic Toggle, Read-Aloud & Filter Button */}
+      <div className="flex items-start gap-2">
+        <VoiceInput
+          variant="white"
+          value={searchQuery}
+          onChange={setSearchQuery}
+          language={language}
+          leadingIcon={<Search className="w-4 h-4" strokeWidth={2} />}
+          promptText={language === 'ur' ? 'علاقہ یا کام کا نام بول کر تلاش کریں' : 'Speak an area or job skill to search'}
+          placeholder={language === 'ur' ? 'علاقہ یا کام تلاش کریں...' : 'Search area, skill, or title...'}
+          className="flex-1 min-w-0"
+        />
 
         <button
           type="button"
           onClick={() => setFilterOpen(true)}
           aria-label="Open filters"
-          className={`relative min-h-[54px] min-w-[54px] px-3.5 rounded-[16px] border flex items-center justify-center gap-1.5 type-caption font-medium ${
+          className={`relative min-h-[56px] min-w-[54px] px-3.5 rounded-[16px] border flex items-center justify-center gap-1.5 type-caption font-medium shrink-0 ${
             activeFilterCount > 0
               ? 'bg-[#3B1EFF] border-[#3B1EFF] text-white'
-              : 'bg-white border-[#292D3A]/10 text-[#292D3A]'
+              : 'bg-white border-[#292D3A]/15 text-[#292D3A]'
           }`}
         >
           <SlidersHorizontal className="w-5 h-5" strokeWidth={2} />

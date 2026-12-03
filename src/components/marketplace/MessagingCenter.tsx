@@ -6,7 +6,6 @@ import {
   CheckCheck,
   Flag,
   MessageCircle,
-  Mic,
   Phone,
   Send,
   ShieldAlert,
@@ -21,13 +20,12 @@ import {
   sendConversationMessage,
   sharePhoneInConversation,
 } from '../../lib/firestoreData.ts';
-import { startBrowserRecognition } from '../../lib/voice.ts';
 import type {
   AppLanguage,
   ConversationDoc,
   MessageDoc,
 } from '../../../shared/types.ts';
-import { formatRelativeTime, toMillis } from '../../../shared/marketplace.ts';
+import { formatRelativeTime, sanitizeAndMaskText, toMillis } from '../../../shared/marketplace.ts';
 import { SpeakButton } from '../SpeakButton.tsx';
 import {
   AvatarInitials,
@@ -36,6 +34,7 @@ import {
   StatusChip,
   triggerHaptic,
 } from '../ui/DesignSystem.tsx';
+import { VoiceInput } from '../ui/VoiceField.tsx';
 
 interface MessagingCenterProps {
   currentUid: string;
@@ -76,7 +75,6 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [warning, setWarning] = useState('');
-  const [listening, setListening] = useState(false);
 
   const [sharePhoneOpen, setSharePhoneOpen] = useState(false);
   const [blockOpen, setBlockOpen] = useState(false);
@@ -84,7 +82,6 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
   const [reportReason, setReportReason] = useState('Suspicious or abusive messages');
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const recRef = useRef<{ stop: () => void } | null>(null);
 
   useEffect(() => {
     if (initialConversationId) {
@@ -148,24 +145,38 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
     setWarning('');
     try {
       const phoneAlreadyShared = Boolean(activeConv.sharedPhones?.worker || activeConv.sharedPhones?.contractor);
-      const scan = await apiFetch<{
+      const msgIdx = activeConv.messageCount || messages.length;
+      let scan: {
         cleanText: string;
         masked: boolean;
         flagged: boolean;
         blocked: boolean;
         warningUr?: string;
         warningEn?: string;
-      }>('/api/agents/trust/scan-message', {
-        method: 'POST',
-        body: JSON.stringify({
-          conversationId: activeConv.id,
-          text: rawText,
-          messageIndex: activeConv.messageCount || messages.length,
-          phoneAlreadyShared,
-          actorName: currentName,
-          actorRole: role,
-        }),
-      });
+      };
+      try {
+        scan = await apiFetch('/api/agents/trust/scan-message', {
+          method: 'POST',
+          body: JSON.stringify({
+            conversationId: activeConv.id,
+            text: rawText,
+            messageIndex: msgIdx,
+            phoneAlreadyShared,
+            actorName: currentName,
+            actorRole: role,
+          }),
+        });
+      } catch {
+        const localMask = sanitizeAndMaskText(rawText, !phoneAlreadyShared && msgIdx < 2);
+        scan = {
+          cleanText: localMask.cleaned,
+          masked: localMask.masked,
+          flagged: localMask.hasAbusiveSignal || localMask.hasScamSignal,
+          blocked: false,
+          warningUr: localMask.masked ? 'پہلے ایپ میں بات کریں — ذاتی نمبر محفوظ رکھا گیا ہے۔' : undefined,
+          warningEn: localMask.masked ? 'Pehle app mein baat karein — contact info was masked.' : undefined,
+        };
+      }
 
       if (scan.warningUr || scan.warningEn) {
         setWarning((language === 'ur' ? scan.warningUr : scan.warningEn) || '');
@@ -214,23 +225,6 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
     } finally {
       setSending(false);
     }
-  };
-
-  const handleVoiceDictate = () => {
-    if (listening) {
-      recRef.current?.stop();
-      setListening(false);
-      return;
-    }
-    setListening(true);
-    recRef.current = startBrowserRecognition(language, {
-      onFinal: (txt) => {
-        setListening(false);
-        setDraft((prev) => `${prev ? `${prev} ` : ''}${txt}`.slice(0, 500));
-      },
-      onError: () => setListening(false),
-      onEnd: () => setListening(false),
-    });
   };
 
   const handleConfirmSharePhone = async () => {
@@ -528,36 +522,27 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
               e.preventDefault();
               void handleSend();
             }}
-            className="flex items-center gap-2"
           >
-            <button
-              type="button"
-              onClick={handleVoiceDictate}
-              aria-label="Voice dictate"
-              className={`min-h-[54px] min-w-[54px] rounded-[16px] flex items-center justify-center shrink-0 ${
-                listening ? 'bg-[#5DF9C0] text-[#292D3A]' : 'bg-white border border-[#292D3A]/10 text-[#3B1EFF]'
-              }`}
-            >
-              <Mic className="w-5 h-5" strokeWidth={2} />
-            </button>
-
-            <input
-              type="text"
+            <VoiceInput
+              variant="white"
+              append
               maxLength={500}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={language === 'ur' ? 'پیغام لکھیں...' : 'Type a message...'}
-              className="flex-1 min-h-[54px] px-4 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-body focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+              onChange={setDraft}
+              language={language}
+              promptText={language === 'ur' ? 'اپنا پیغام بولیں یا ٹائپ کریں' : 'Speak or type your message'}
+              placeholder={language === 'ur' ? 'پیغام لکھیں یا بولیں...' : 'Type or speak a message...'}
+              trailingAction={
+                <button
+                  type="submit"
+                  disabled={sending || !draft.trim()}
+                  aria-label="Send message"
+                  className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#3B1EFF] text-white flex items-center justify-center shrink-0 disabled:opacity-45 active:scale-[0.96]"
+                >
+                  <Send className="w-5 h-5" strokeWidth={2} />
+                </button>
+              }
             />
-
-            <button
-              type="submit"
-              disabled={sending || !draft.trim()}
-              aria-label="Send message"
-              className="min-h-[54px] min-w-[54px] rounded-[16px] bg-[#3B1EFF] text-white flex items-center justify-center shrink-0 disabled:opacity-45"
-            >
-              <Send className="w-5 h-5" strokeWidth={2} />
-            </button>
           </form>
         </div>
       )}
@@ -670,13 +655,13 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
               </button>
             ))}
           </div>
-          <input
-            type="text"
+          <VoiceInput
             maxLength={200}
             value={reportReason}
-            onChange={(e) => setReportReason(e.target.value)}
-            placeholder={language === 'ur' ? 'وجہ لکھیں...' : 'Describe reason...'}
-            className="w-full min-h-[50px] px-4 rounded-[14px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+            onChange={setReportReason}
+            language={language}
+            label={language === 'ur' ? 'وجہ' : 'Reason'}
+            placeholder={language === 'ur' ? 'وجہ لکھیں یا بولیں...' : 'Speak or describe reason...'}
           />
         </div>
       </BottomSheet>

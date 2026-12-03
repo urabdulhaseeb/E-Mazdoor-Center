@@ -51,6 +51,7 @@ import {
   StatusChip,
   triggerHaptic,
 } from '../ui/DesignSystem.tsx';
+import { VoiceTextarea } from '../ui/VoiceField.tsx';
 
 interface JobDetailViewProps {
   job: JobDoc;
@@ -132,10 +133,17 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
   const handleConfirmInterest = async () => {
     setSubmitting(true);
     try {
-      await apiFetch('/api/marketplace/check-rate-limit', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'apply_job' }),
-      });
+      try {
+        await apiFetch('/api/marketplace/check-rate-limit', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'apply_job' }),
+        });
+      } catch (rlErr) {
+        const msg = rlErr instanceof Error ? rlErr.message : '';
+        if (/limit|too many|429|حد/i.test(msg)) {
+          throw rlErr;
+        }
+      }
 
       const workerSnapshot: WorkerProfileDoc = workerProfile || {
         uid: currentUid,
@@ -640,13 +648,15 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
               );
             })}
           </div>
-          <textarea
+          <VoiceTextarea
             rows={3}
             maxLength={500}
             value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder={language === 'ur' ? 'اپنا پیغام لکھیں...' : 'Write a short message...'}
-            className="w-full p-3.5 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+            onChange={setNote}
+            language={language}
+            label={language === 'ur' ? 'آپ کا پیغام' : 'Your note'}
+            promptText={language === 'ur' ? 'ٹھیکیدار کے لیے مختصر پیغام بولیں یا لکھیں' : 'Speak or type a short note for the contractor'}
+            placeholder={language === 'ur' ? 'اپنا پیغام لکھیں یا بولیں...' : 'Write or speak a short message...'}
           />
         </div>
       </BottomSheet>
@@ -693,13 +703,14 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
               </button>
             ))}
           </div>
-          <textarea
+          <VoiceTextarea
             rows={3}
             maxLength={400}
             value={reportDetails}
-            onChange={(e) => setReportDetails(e.target.value)}
-            placeholder={language === 'ur' ? 'مزید تفصیل (اختیاری)...' : 'Additional details (optional)...'}
-            className="w-full p-3.5 rounded-[14px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+            onChange={setReportDetails}
+            language={language}
+            label={language === 'ur' ? 'مزید تفصیل (اختیاری)' : 'Additional details (optional)'}
+            placeholder={language === 'ur' ? 'مزید تفصیل بولیں یا لکھیں...' : 'Speak or type additional details...'}
           />
         </div>
       </BottomSheet>

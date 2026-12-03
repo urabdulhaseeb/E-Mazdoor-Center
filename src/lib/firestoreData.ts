@@ -220,10 +220,9 @@ export async function sendJobOfferToWorker(params: {
 
     await setDoc(offerRef, payload);
 
-    // Add worker to job.invitedWorkerIds so Firestore rules let the worker read the job
+    // Add worker to job.invitedWorkerIds while keeping status 'open' so Explore stays visible to all workers
     await updateDoc(doc(db, 'jobs', params.job.id), {
       invitedWorkerIds: arrayUnion(params.worker.uid),
-      status: params.job.status === 'open' ? 'matching' : params.job.status,
       updatedAt: serverTimestamp(),
     });
 
@@ -636,34 +635,45 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
   const jobId = input.existingJobId || makeId('job');
   const nowTs = serverTimestamp();
 
-  const primarySkill: SkillId = input.skills[0] || 'helper';
-  const durationDays = computeDurationDays(input.durationValue || 1, input.durationUnit || 'day');
-  const wageMin = Math.max(1, Math.min(500000, Math.round(input.wageMin)));
-  const wageMax = Math.max(wageMin, Math.min(500000, Math.round(input.wageMax)));
+  const primarySkill: SkillId = input.skills?.[0] || 'helper';
+  const safeSkills: SkillId[] = (input.skills && input.skills.length > 0 ? input.skills : [primarySkill]).slice(0, 8);
+  const safeDurationVal = Number.isFinite(input.durationValue) ? Math.max(1, Math.min(90, Math.round(input.durationValue))) : 1;
+  const durationDays = computeDurationDays(safeDurationVal, input.durationUnit || 'day');
+  const rawWageMin = Number.isFinite(input.wageMin) && input.wageMin > 0 ? input.wageMin : 1500;
+  const rawWageMax = Number.isFinite(input.wageMax) && input.wageMax > 0 ? input.wageMax : rawWageMin;
+  const wageMin = Math.max(1, Math.min(500000, Math.round(rawWageMin)));
+  const wageMax = Math.max(wageMin, Math.min(500000, Math.round(rawWageMax)));
   const offeredWage = Math.max(1, Math.min(500000, Math.round((wageMin + wageMax) / 2)));
-  const expiresAt = computeListingExpiryIso(input.urgency, input.startDate, input.startTime);
+  const safeStartDate = (input.startDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
+  const safeStartTime = (input.startTime || '08:00').slice(0, 20);
+  const expiresAt = computeListingExpiryIso(input.urgency || 'standard', safeStartDate, safeStartTime);
 
   const newImages = input.images || [];
-  const imageCount = newImages.length > 0 ? Math.min(4, newImages.length) : input.existingImageCount || 0;
+  const imageCount = newImages.length > 0 ? Math.min(4, newImages.length) : Math.max(0, Math.min(4, input.existingImageCount || 0));
   const coverThumb =
     newImages[0]?.thumbDataUrl?.slice(0, 58000) ||
     (input.existingCoverThumb ? input.existingCoverThumb.slice(0, 58000) : '');
 
+  const safeTitle = (input.title || '').trim().slice(0, 140) || 'Work Listing';
+  const safeArea = (input.area || '').trim().slice(0, 100) || input.city;
+  const safeContractorName = (input.contractorName || '').trim().slice(0, 100) || 'Contractor';
+  const safeHeadcount = Number.isFinite(input.headcount) ? Math.max(1, Math.min(50, Math.round(input.headcount))) : 1;
+
   const baseFields = {
-    title: input.title.trim().slice(0, 140),
-    description: input.description.trim().slice(0, 1000),
+    title: safeTitle,
+    description: (input.description || '').trim().slice(0, 1000),
     skill: primarySkill,
-    skills: input.skills.slice(0, 8),
+    skills: safeSkills,
     otherSkill: (input.otherSkill || '').trim().slice(0, 80),
-    headcount: Math.max(1, Math.min(50, Math.round(input.headcount || 1))),
-    area: input.area.trim().slice(0, 100),
-    city: input.city,
+    headcount: safeHeadcount,
+    area: safeArea,
+    city: input.city === 'Lahore' ? ('Lahore' as const) : ('Karachi' as const),
     landmark: (input.landmark || '').trim().slice(0, 140),
-    date: input.startDate.slice(0, 20),
-    startDate: input.startDate.slice(0, 20),
-    startTime: (input.startTime || '08:00').slice(0, 20),
+    date: safeStartDate,
+    startDate: safeStartDate,
+    startTime: safeStartTime,
     durationDays,
-    durationValue: Math.max(1, Math.min(90, Math.round(input.durationValue || 1))),
+    durationValue: safeDurationVal,
     durationUnit: input.durationUnit || 'day',
     offeredWage,
     wageType: input.wageType || 'daily',
@@ -679,7 +689,7 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
     imageCount,
     coverThumb,
     expiresAt,
-    notes: input.description.trim().slice(0, 1000),
+    notes: (input.description || '').trim().slice(0, 1000),
     status: input.status,
     riskFlag: input.riskFlag || 'none',
     riskReason: (input.riskReason || '').slice(0, 300),
@@ -690,7 +700,7 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
     if (!isEdit) {
       const fullPayload = {
         contractorId: input.contractorId,
-        contractorName: input.contractorName.slice(0, 100),
+        contractorName: safeContractorName,
         contractorRating: Math.max(0, Math.min(5, Number(input.contractorRating) || 0)),
         contractorJobsCompleted: Math.max(0, Math.round(Number(input.contractorJobsCompleted) || 0)),
         contractorVerified: (Number(input.contractorJobsCompleted) || 0) >= 3,
@@ -703,12 +713,17 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
       };
       await setDoc(doc(db, 'jobs', jobId), fullPayload);
 
+      // Increment contractor's jobsPosted counter non-fatally so publish never fails on profile metadata
       if (input.status === 'open') {
-        const cRef = doc(db, 'contractorProfiles', input.contractorId);
-        const cSnap = await getDoc(cRef);
-        if (cSnap.exists()) {
-          const prev = cSnap.data() as ContractorProfileDoc;
-          await updateDoc(cRef, { jobsPosted: (prev.jobsPosted || 0) + 1, updatedAt: serverTimestamp() });
+        try {
+          const cRef = doc(db, 'contractorProfiles', input.contractorId);
+          const cSnap = await getDoc(cRef);
+          if (cSnap.exists()) {
+            const prev = cSnap.data() as ContractorProfileDoc;
+            await updateDoc(cRef, { jobsPosted: (prev.jobsPosted || 0) + 1, updatedAt: serverTimestamp() });
+          }
+        } catch (profileErr) {
+          console.warn('Non-fatal contractor jobsPosted increment error:', profileErr);
         }
       }
     } else {
@@ -768,7 +783,7 @@ export async function loadJobImages(jobId: string): Promise<JobImageDoc[]> {
 }
 
 export async function incrementJobViewCount(job: JobDoc): Promise<void> {
-  if (job.isDemo || job.status !== 'open') return;
+  if (job.isDemo || !['open', 'matching', 'partially_filled'].includes(job.status)) return;
   try {
     await updateDoc(doc(db, 'jobs', job.id), {
       viewsCount: (job.viewsCount || 0) + 1,
@@ -811,31 +826,39 @@ export async function getOrCreateMarketplaceConversation(params: {
   workerId: string;
   workerName: string;
   initialMessage?: string;
+  customWageSummary?: string;
+  initiatedBy?: 'worker' | 'contractor';
 }): Promise<ConversationDoc> {
   const convId = makeConversationId(params.job.id, params.workerId, params.job.contractorId);
   const ref = doc(db, 'conversations', convId);
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
+    const existing = await getDoc(ref).catch(() => null);
+    if (existing && existing.exists()) {
       return { id: convId, ...(existing.data() as Omit<ConversationDoc, 'id'>) };
     }
     const nowTs = serverTimestamp();
-    const wageSummary = formatWageRange(params.job, 'en');
+    const safeWorkerName = (params.workerName || '').trim().slice(0, 100) || 'Worker';
+    const safeContractorName = (params.job.contractorName || '').trim().slice(0, 100) || 'Contractor';
+    const safeJobTitle =
+      (params.job.title || `${params.job.skill} in ${params.job.area}`).trim().slice(0, 140) || 'Work Listing';
+    const wageSummary =
+      (params.customWageSummary || formatWageRange(params.job, 'en')).trim().slice(0, 100) || 'Negotiable';
+    const recipientIsWorker = params.initiatedBy === 'contractor';
     const payload = {
       jobId: params.job.id,
-      jobTitle: (params.job.title || `${params.job.skill} in ${params.job.area}`).slice(0, 140),
-      jobWageSummary: wageSummary.slice(0, 100),
+      jobTitle: safeJobTitle,
+      jobWageSummary: wageSummary,
       jobStatus: params.job.status,
       participants: [params.workerId, params.job.contractorId],
       workerId: params.workerId,
-      workerName: params.workerName.slice(0, 100),
+      workerName: safeWorkerName,
       contractorId: params.job.contractorId,
-      contractorName: params.job.contractorName.slice(0, 100),
-      lastMessage: (params.initialMessage || 'Conversation started').slice(0, 500),
+      contractorName: safeContractorName,
+      lastMessage: (params.initialMessage || 'Conversation started').trim().slice(0, 500) || 'Conversation started',
       lastMessageAt: nowTs,
       unreadCounts: {
-        [params.workerId]: 0,
-        [params.job.contractorId]: params.initialMessage ? 1 : 0,
+        [params.workerId]: recipientIsWorker && params.initialMessage ? 1 : 0,
+        [params.job.contractorId]: !recipientIsWorker && params.initialMessage ? 1 : 0,
       },
       status: 'active' as const,
       messageCount: 0,
@@ -1001,24 +1024,31 @@ export async function applyToMarketplaceJob(params: {
   });
 
   const nowTs = serverTimestamp();
+  const safeWorkerName = (params.worker.displayName || '').trim().slice(0, 100) || 'Worker';
+  const safeContractorName = (params.job.contractorName || '').trim().slice(0, 100) || 'Contractor';
+  const safeJobTitle =
+    (params.job.title || `${params.job.skill} in ${params.job.area}`).trim().slice(0, 140) || 'Work Listing';
+  const safeWorkerSkills = (params.worker.skills?.length ? params.worker.skills : [params.job.skill]).slice(0, 8);
+  const safeWorkerCity: 'Karachi' | 'Lahore' = params.worker.city === 'Lahore' ? 'Lahore' : 'Karachi';
+
   const payload = {
     jobId: params.job.id,
-    jobTitle: (params.job.title || `${params.job.skill} in ${params.job.area}`).slice(0, 140),
+    jobTitle: safeJobTitle,
     workerId: params.worker.uid,
-    workerName: params.worker.displayName.slice(0, 100),
-    workerSkills: params.worker.skills.slice(0, 8),
-    workerArea: params.worker.area.slice(0, 100),
-    workerCity: params.worker.city,
-    workerRating: Number(params.worker.avgRating || 0),
-    workerJobsCompleted: Number(params.worker.jobsCompleted || 0),
+    workerName: safeWorkerName,
+    workerSkills: safeWorkerSkills,
+    workerArea: (params.worker.area || '').trim().slice(0, 100),
+    workerCity: safeWorkerCity,
+    workerRating: Math.max(0, Math.min(5, Number(params.worker.avgRating) || 0)),
+    workerJobsCompleted: Math.max(0, Math.round(Number(params.worker.jobsCompleted) || 0)),
     contractorId: params.job.contractorId,
-    contractorName: params.job.contractorName.slice(0, 100),
+    contractorName: safeContractorName,
     message: (params.message || '').trim().slice(0, 500),
     status: 'interested' as const,
     matchScore: Math.max(0, Math.min(100, Math.round(params.matchScore))),
-    matchReasonUr: params.matchReasonUr.slice(0, 300),
-    matchReasonEn: params.matchReasonEn.slice(0, 300),
-    distanceKm: Math.max(0, Number(params.distanceKm) || 0),
+    matchReasonUr: (params.matchReasonUr || '').slice(0, 300),
+    matchReasonEn: (params.matchReasonEn || '').slice(0, 300),
+    distanceKm: Math.max(0, Math.min(2000, Number(params.distanceKm) || 0)),
     conversationId: conv.id,
     createdAt: nowTs,
     updatedAt: nowTs,
@@ -1028,7 +1058,7 @@ export async function applyToMarketplaceJob(params: {
     await setDoc(doc(db, 'applications', appId), payload);
 
     // Increment interestedCount on the live job doc
-    if (!params.job.isDemo && params.job.status === 'open') {
+    if (!params.job.isDemo && ['open', 'matching', 'partially_filled'].includes(params.job.status)) {
       await updateDoc(doc(db, 'jobs', params.job.id), {
         interestedCount: (params.job.interestedCount || 0) + 1,
         updatedAt: serverTimestamp(),
@@ -1080,7 +1110,7 @@ export async function withdrawJobApplication(application: ApplicationDoc, job?: 
       status: 'withdrawn',
       updatedAt: serverTimestamp(),
     });
-    if (job && !job.isDemo && job.status === 'open' && (job.interestedCount || 0) > 0) {
+    if (job && !job.isDemo && ['open', 'matching', 'partially_filled'].includes(job.status) && (job.interestedCount || 0) > 0) {
       await updateDoc(doc(db, 'jobs', job.id), {
         interestedCount: Math.max(0, (job.interestedCount || 0) - 1),
         updatedAt: serverTimestamp(),

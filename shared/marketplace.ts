@@ -118,17 +118,20 @@ export function isWithin48Hours(startDate: string, startTime = '08:00'): boolean
 }
 
 export function computeListingExpiryIso(urgency: JobUrgency, startDate: string, startTime = '08:00'): string {
+  const now = Date.now();
   if (urgency === 'urgent' && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
     const timePart = /^\d{2}:\d{2}$/.test(startTime) ? startTime : '08:00';
     const dt = new Date(`${startDate}T${timePart}:00`);
     if (!Number.isNaN(dt.getTime())) {
-      // Give a small 2-hour grace past shift start
-      return new Date(dt.getTime() + 2 * 3600_000).toISOString();
+      // Never expire an urgent listing in the past (e.g. posted after 10 AM for "Today 08:00")
+      const minLiveUntil = now + 24 * 3600_000;
+      const shiftGraceUntil = dt.getTime() + 6 * 3600_000;
+      return new Date(Math.max(minLiveUntil, shiftGraceUntil)).toISOString();
     }
-    return new Date(Date.now() + 48 * 3600_000).toISOString();
+    return new Date(now + 48 * 3600_000).toISOString();
   }
   // Standard listings expire in 14 days
-  return new Date(Date.now() + 14 * 24 * 3600_000).toISOString();
+  return new Date(now + 14 * 24 * 3600_000).toISOString();
 }
 
 export function isListingExpired(job: JobDoc): boolean {
