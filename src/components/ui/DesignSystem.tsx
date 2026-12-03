@@ -29,8 +29,35 @@ export function triggerHaptic(pattern: number | number[] = 18): void {
 }
 
 /**
+ * Official E Mazdoor Center brand mark (/app-icon.png).
+ */
+export const AppBrandIcon: React.FC<{
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  withBackdrop?: boolean;
+  className?: string;
+}> = ({ size = 'sm', withBackdrop = false, className = '' }) => {
+  const dim =
+    size === 'lg'
+      ? 'w-16 h-16'
+      : size === 'md'
+        ? 'w-11 h-11'
+        : size === 'xs'
+          ? 'w-6 h-6'
+          : 'w-8 h-8';
+  return (
+    <span
+      className={`inline-flex items-center justify-center shrink-0 ${
+        withBackdrop ? 'rounded-[12px] bg-white p-1.5 shadow-sm' : ''
+      } ${dim} ${className}`}
+    >
+      <img src="/app-icon.png" alt="E Mazdoor Center" className="w-full h-full object-contain" />
+    </span>
+  );
+};
+
+/**
  * Signature "Soundbar" motif: vertical rounded bars used for mic waveforms,
- * calm thinking/loading waves, speaking indicators, and minimal empty states.
+ * calm thinking/loading waves, and speaking indicators.
  */
 export const Soundbars: React.FC<{
   mode?: 'idle' | 'listening' | 'thinking' | 'speaking' | 'loading';
@@ -471,7 +498,7 @@ export const EmptyState: React.FC<{
 }> = ({ icon, title, message, actionLabel, onAction }) => (
   <div className="bg-white rounded-[20px] p-8 text-center space-y-4 animate-card-in">
     <div className="mx-auto w-14 h-14 rounded-full bg-[#D7E8FA] flex items-center justify-center text-[#3B1EFF]">
-      {icon || <Soundbars mode="idle" tone="ocean" size="sm" />}
+      {icon || <AppBrandIcon size="sm" />}
     </div>
     <div className="space-y-1 max-w-sm mx-auto">
       <h3 className="type-heading text-[#292D3A]">{title}</h3>

@@ -21,9 +21,9 @@ import { AgentActivityPanel } from './components/AgentActivityPanel.tsx';
 import { NotificationCenter } from './components/marketplace/NotificationCenter.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls.tsx';
 import {
+  AppBrandIcon,
   AvatarInitials,
   BottomSheet,
-  Soundbars,
 } from './components/ui/DesignSystem.tsx';
 import { t } from '../shared/i18n.ts';
 import type { OfferDoc } from '../shared/types.ts';
@@ -64,7 +64,7 @@ const AppRouter: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#D7E8FA] flex flex-col items-center justify-center gap-4 p-5">
-        <Soundbars mode="loading" tone="ocean" size="lg" />
+        <AppBrandIcon size="lg" withBackdrop className="animate-pulse" />
         <p className="type-body text-[#292D3A]">
           {language === 'ur' ? 'لوڈ ہو رہا ہے...' : 'Loading E Mazdoor Center...'}
         </p>
@@ -97,11 +97,7 @@ const AppRouter: React.FC = () => {
       <header className="sticky top-0 z-30 h-14 bg-[#D7E8FA]/95 backdrop-blur-sm px-5">
         <div className="max-w-4xl h-full mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/app-icon.png"
-              alt={t('appName', language)}
-              className="w-8 h-8 object-contain shrink-0"
-            />
+            <AppBrandIcon size="sm" />
             <span className="type-heading text-[#292D3A] truncate whitespace-nowrap">
               {t('appName', language)}
             </span>
@@ -182,6 +178,12 @@ const AppRouter: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {/* App Brand Identity */}
+          <div className="flex items-center gap-2.5 px-1">
+            <AppBrandIcon size="xs" />
+            <span className="type-caption font-medium text-[#292D3A]/70">{t('appName', language)}</span>
+          </div>
+
           {/* User Identity Card */}
           <div className="flex items-center justify-between gap-3 p-4 rounded-[18px] bg-[#D7E8FA]/50">
             <div className="flex items-center gap-3 min-w-0">

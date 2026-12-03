@@ -76,6 +76,7 @@ import { CreateListingWizard } from './marketplace/CreateListingWizard.tsx';
 import { ApplicantsView } from './marketplace/ApplicantsView.tsx';
 import { MessagingCenter } from './marketplace/MessagingCenter.tsx';
 import {
+  AppBrandIcon,
   AvatarInitials,
   BottomSheet,
   EmptyState,
@@ -1039,7 +1040,7 @@ export const ContractorPortal: React.FC<ContractorPortalProps> = ({ onLaunchDemo
                 </p>
               </div>
             </div>
-            <Soundbars mode="idle" tone="mint" size="md" className="shrink-0" />
+            <AppBrandIcon size="md" withBackdrop className="shrink-0" />
           </button>
 
           {/* Publish Detailed Marketplace Listing CTA */}

@@ -76,13 +76,39 @@ function roundCoords(coords?: GeoCoords | null): GeoCoords | null {
 
 function cleanCustomSkills(list: CustomSkillEntry[] | undefined, maxCount: number): CustomSkillEntry[] {
   if (!Array.isArray(list)) return [];
-  return list.slice(0, maxCount).map((item) => ({
-    id: String(item.id || `custom_${item.normalizedKey || 'skill'}`).slice(0, 64),
-    text: String(item.text || '').trim().slice(0, 40),
-    normalizedKey: String(item.normalizedKey || '').trim().slice(0, 48),
-    ...(item.mappedSkillId ? { mappedSkillId: item.mappedSkillId } : {}),
-    isCustom: true as const,
-  }));
+  const results: CustomSkillEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const text = String(item.text || '').trim().slice(0, 40);
+    if (!text) continue;
+    const rawNorm = String(item.normalizedKey || text)
+      .toLowerCase()
+      .replace(/\s+/g, '_')
+      .trim()
+      .slice(0, 48);
+    const normalizedKey = rawNorm || 'custom_skill';
+    const id = String(item.id || `custom_${normalizedKey}`).trim().slice(0, 64) || `custom_${normalizedKey}`;
+    results.push({
+      id,
+      text,
+      normalizedKey,
+      ...(item.mappedSkillId ? { mappedSkillId: item.mappedSkillId } : {}),
+      isCustom: true as const,
+    });
+    if (results.length >= maxCount) break;
+  }
+  return results;
+}
+
+function cleanAddressParts(parts?: AddressParts | null): AddressParts {
+  if (!parts || typeof parts !== 'object') return {};
+  const cleaned: AddressParts = {};
+  if (typeof parts.house === 'string' && parts.house.trim()) cleaned.house = parts.house.trim().slice(0, 60);
+  if (typeof parts.street === 'string' && parts.street.trim()) cleaned.street = parts.street.trim().slice(0, 80);
+  if (typeof parts.block === 'string' && parts.block.trim()) cleaned.block = parts.block.trim().slice(0, 80);
+  if (typeof parts.locality === 'string' && parts.locality.trim()) cleaned.locality = parts.locality.trim().slice(0, 80);
+  if (typeof parts.landmark === 'string' && parts.landmark.trim()) cleaned.landmark = parts.landmark.trim().slice(0, 120);
+  return cleaned;
 }
 
 function readLegacyLocationField(raw: unknown, keyParts: [string, string]): string {
@@ -192,7 +218,7 @@ export async function saveWorkerProfileAndDirectory(
     customCity: cityInfo.customCity || null,
     willingToWorkIn: safeWilling,
     address: cleanAddr,
-    addressParts: profile.addressParts || {},
+    addressParts: cleanAddressParts(profile.addressParts),
     localityHint: cleanHint,
     showLocalityHint: showHint,
     coords: safeCoords,
@@ -276,7 +302,7 @@ export async function saveContractorProfileWithPrivacy(params: {
     customCity: cityInfo.customCity || null,
     customSkills: cleanCustom,
     address: showFull ? fullAddr : '',
-    addressParts: showFull ? params.addressParts || profile.addressParts || {} : {},
+    addressParts: showFull ? cleanAddressParts(params.addressParts || profile.addressParts) : {},
     localityHint,
     showFullAddress: showFull,
     avgRating: profile.avgRating || 0,
@@ -297,7 +323,7 @@ export async function saveContractorProfileWithPrivacy(params: {
     await setDoc(doc(db, 'contractorProfiles', uid, 'private', 'location'), {
       ownerUid: uid,
       address: fullAddr,
-      addressParts: params.addressParts || profile.addressParts || {},
+      addressParts: cleanAddressParts(params.addressParts || profile.addressParts),
       localityHint,
       coords: safeCoords,
       updatedAt: nowTs,
@@ -403,9 +429,11 @@ export async function createJobDocument(input: {
   const showPublic = Boolean(input.showFullAddressPublic);
   const cleanCustom = cleanCustomSkills(input.customSkills, 2);
 
+  const cleanAddrParts = cleanAddressParts(input.addressParts);
+
   const payload = {
     contractorId: input.contractorId,
-    contractorName: input.contractorName.slice(0, 100),
+    contractorName: (input.contractorName || '').trim().slice(0, 100) || 'Contractor',
     skill: input.skill,
     skills: [input.skill],
     customSkills: cleanCustom,
@@ -416,7 +444,7 @@ export async function createJobDocument(input: {
     province: cityInfo.province,
     customCity: cityInfo.customCity || null,
     address: showPublic ? cleanAddr : '',
-    addressParts: showPublic ? input.addressParts || {} : {},
+    addressParts: showPublic ? cleanAddrParts : {},
     localityHint: cleanHint,
     showFullAddressPublic: showPublic,
     date: input.date.slice(0, 20),
@@ -438,7 +466,7 @@ export async function createJobDocument(input: {
         jobId,
         contractorId: input.contractorId,
         address: cleanAddr,
-        addressParts: input.addressParts || {},
+        addressParts: cleanAddrParts,
         localityHint: cleanHint,
         coords: roundCoords(input.coords),
         updatedAt: nowTs,
@@ -977,6 +1005,8 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
   const safeContractorName = (input.contractorName || '').trim().slice(0, 100) || 'Contractor';
   const safeHeadcount = Number.isFinite(input.headcount) ? Math.max(1, Math.min(50, Math.round(input.headcount))) : 1;
 
+  const cleanAddrParts = cleanAddressParts(input.addressParts);
+
   const baseFields = {
     title: safeTitle,
     description: (input.description || '').trim().slice(0, 1000),
@@ -990,7 +1020,7 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
     province: cityInfo.province,
     customCity: cityInfo.customCity || null,
     address: showPublic ? cleanAddress : '',
-    addressParts: showPublic ? input.addressParts || {} : {},
+    addressParts: showPublic ? cleanAddrParts : {},
     localityHint: cleanHint,
     showFullAddressPublic: showPublic,
     landmark: (input.landmark || '').trim().slice(0, 140),
@@ -1064,7 +1094,7 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
       jobId,
       contractorId: input.contractorId,
       address: cleanAddress,
-      addressParts: input.addressParts || {},
+      addressParts: cleanAddrParts,
       localityHint: cleanHint,
       coords: roundCoords(input.coords),
       updatedAt: nowTs,

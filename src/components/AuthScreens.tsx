@@ -16,7 +16,7 @@ import { t } from '../../shared/i18n.ts';
 import { SpeakButton } from './SpeakButton.tsx';
 import { PWAInstallButton } from './PWAControls.tsx';
 import { CityPickerField, type CitySelectionValue } from './ui/CityPicker.tsx';
-import { PinBoxInput, Soundbars, triggerHaptic } from './ui/DesignSystem.tsx';
+import { AppBrandIcon, PinBoxInput, Soundbars, triggerHaptic } from './ui/DesignSystem.tsx';
 import { VoiceInput } from './ui/VoiceField.tsx';
 
 type AuthScreenMode = 'landing' | 'worker_login' | 'worker_signup' | 'contractor_login' | 'contractor_signup';
@@ -40,9 +40,9 @@ export const AuthScreens: React.FC = () => {
   const [confirmPin, setConfirmPin] = useState('');
   const [businessName, setBusinessName] = useState('');
   const [citySelection, setCitySelection] = useState<CitySelectionValue>({
-    city: 'Karachi',
-    cityId: 'karachi',
-    province: 'sindh',
+    city: '',
+    cityId: '',
+    province: undefined,
     customCity: null,
   });
   const [password, setPassword] = useState('');
@@ -163,11 +163,7 @@ export const AuthScreens: React.FC = () => {
       {screen === 'landing' && (
         <header className="h-14 px-5 flex items-center justify-between max-w-3xl w-full mx-auto">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/app-icon.png"
-              alt={t('appName', language)}
-              className="w-8 h-8 object-contain shrink-0"
-            />
+            <AppBrandIcon size="sm" />
             <span className="type-heading text-[#292D3A] truncate whitespace-nowrap">
               {t('appName', language)}
             </span>
@@ -282,21 +278,25 @@ export const AuthScreens: React.FC = () => {
             }`}
           >
             <div className="h-14 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  resetForm();
-                  setScreen('landing');
-                }}
-                aria-label={t('back', language)}
-                className={`min-h-[48px] min-w-[48px] rounded-full flex items-center justify-center active:scale-[0.98] transition ${
-                  isWorkerForm ? 'bg-[#292D3A]/10 text-[#292D3A]' : 'bg-white/15 text-white'
-                }`}
-              >
-                <BackArrow className="w-5 h-5" strokeWidth={2} />
-              </button>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setScreen('landing');
+                  }}
+                  aria-label={t('back', language)}
+                  className={`min-h-[48px] min-w-[48px] rounded-full flex items-center justify-center active:scale-[0.98] transition shrink-0 ${
+                    isWorkerForm ? 'bg-[#292D3A]/10 text-[#292D3A]' : 'bg-white/15 text-white'
+                  }`}
+                >
+                  <BackArrow className="w-5 h-5" strokeWidth={2} />
+                </button>
+                <AppBrandIcon size="sm" withBackdrop />
+                <span className="type-caption font-semibold truncate">{t('appName', language)}</span>
+              </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setLanguage(language === 'ur' ? 'en' : 'ur')}

@@ -94,7 +94,10 @@ service cloud.firestore {
     }
 
     function isValidCustomSkillsList(arr, maxItems) {
-      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || isValidCustomSkillEntry(arr[0]));
+      return arr is list && arr.size() <= maxItems &&
+        (arr.size() < 1 || isValidCustomSkillEntry(arr[0])) &&
+        (arr.size() < 2 || isValidCustomSkillEntry(arr[1])) &&
+        (arr.size() < 3 || isValidCustomSkillEntry(arr[2]));
     }
 
     function isValidAddressParts(parts) {

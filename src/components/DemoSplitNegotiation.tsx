@@ -27,6 +27,7 @@ import type {
   PublicWorkerCard,
 } from '../../shared/types.ts';
 import {
+  AppBrandIcon,
   AvatarInitials,
   formatWage,
   Soundbars,
@@ -223,7 +224,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         : 'High Pay Helper — Send 500 Registration Fee First';
     const description =
       kind === 'urgent'
-        ? 'Need experienced electrician tomorrow morning in Gulshan-e-Iqbal. Lunch and tools provided.'
+        ? 'Need experienced electrician tomorrow morning near Model Town, Lahore. Lunch and tools provided.'
         : 'Call 0300-1234567 and send advance registration fee on JazzCash before joining.';
     const wageMin = kind === 'urgent' ? 3200 : 12000;
     const wageMax = kind === 'urgent' ? 4000 : 15000;
@@ -238,10 +239,10 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
               title,
               skills: [kind === 'urgent' ? 'electrician' : 'helper'],
               headcount: 2,
-              city: 'Karachi',
-              province: 'sindh',
-              localityHint: 'Gulshan-e-Iqbal',
-              address: 'Block 13-D, Gulshan-e-Iqbal, Karachi',
+              city: 'Lahore',
+              province: 'punjab',
+              localityHint: 'Model Town',
+              address: 'House 14, Street 4, Block G, Model Town, Lahore',
               wageType: 'daily',
               wageMin,
               wageMax,
@@ -300,10 +301,10 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         skills: ['electrician'],
         headcount: 2,
         filledCount: 0,
-        city: 'Karachi',
-        cityId: 'karachi',
-        province: 'sindh',
-        localityHint: 'Gulshan-e-Iqbal',
+        city: 'Lahore',
+        cityId: 'lahore',
+        province: 'punjab',
+        localityHint: 'Model Town',
         address: '',
         showFullAddressPublic: false,
         date: tomorrow,
@@ -354,10 +355,10 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
       displayName: 'Muhammad Tariq',
       skills: ['electrician', 'mason'] as JobDoc['skill'][],
       experienceYears: 6,
-      city: 'Karachi',
-      cityId: 'karachi',
-      province: 'sindh' as const,
-      localityHint: 'Gulshan-e-Iqbal',
+      city: 'Lahore',
+      cityId: 'lahore',
+      province: 'punjab' as const,
+      localityHint: 'Model Town',
       availability: ['today', 'tomorrow'],
       avgRating: 4.8,
       ratingCount: 19,
@@ -462,6 +463,23 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
 
   return (
     <div className="max-w-3xl mx-auto px-5 pt-2 pb-24 space-y-5 animate-card-in">
+      <div className="flex items-center justify-between px-1">
+        <div className="flex items-center gap-2.5">
+          <AppBrandIcon size="sm" />
+          <span className="type-heading text-[#292D3A]">
+            {language === 'ur' ? 'ای مزدور سینٹر — ڈیمو موڈ' : 'E Mazdoor Center — Demo'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[40px] px-3 rounded-full bg-white text-[#292D3A] border border-[#292D3A]/15 type-caption font-medium inline-flex items-center gap-1.5"
+        >
+          <X className="w-4 h-4" strokeWidth={2} />
+          <span>{language === 'ur' ? 'بند کریں' : 'Close'}</span>
+        </button>
+      </div>
+
       {/* Demo Mode Tab Switcher */}
       <div className="bg-white rounded-[20px] p-2 grid grid-cols-2 gap-2">
         <button
@@ -545,7 +563,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                 >
                   <Zap className="w-4 h-4" strokeWidth={2} />
                   <span>
-                    {language === 'ur' ? 'فوری اشتہار شائع کریں (گلشن)' : 'Publish Urgent Listing (Gulshan)'}
+                    {language === 'ur' ? 'فوری اشتہار شائع کریں (لاہور)' : 'Publish Urgent Listing (Lahore)'}
                   </span>
                 </button>
                 <button

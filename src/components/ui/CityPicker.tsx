@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ChevronDown, Globe, MapPin, Plus, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Globe, Loader2, MapPin, Mic, Plus, Search, Square, Volume2, X } from 'lucide-react';
 import {
   getCitiesByProvince,
   getCityByIdOrName,
@@ -17,6 +17,7 @@ import {
 } from '../../../shared/cities.ts';
 import { t } from '../../../shared/i18n.ts';
 import type { AppLanguage, CustomCityInfo, WillingToWorkIn } from '../../../shared/types.ts';
+import { speakText, startFastVoiceDictation, stopSpeaking } from '../../lib/voice.ts';
 import { BottomSheet, triggerHaptic } from './DesignSystem.tsx';
 import { VoiceInput } from './VoiceField.tsx';
 
@@ -59,6 +60,7 @@ interface CityPickerSheetProps {
   title?: string;
   allowAllPakistan?: boolean;
   excludedCityIds?: string[];
+  initialSearchQuery?: string;
 }
 
 export const CityPickerSheet: React.FC<CityPickerSheetProps> = ({
@@ -70,6 +72,7 @@ export const CityPickerSheet: React.FC<CityPickerSheetProps> = ({
   title,
   allowAllPakistan = false,
   excludedCityIds = [],
+  initialSearchQuery = '',
 }) => {
   const [query, setQuery] = useState('');
   const [spokenConfirmCity, setSpokenConfirmCity] = useState<CityEntry | null>(null);
@@ -77,6 +80,13 @@ export const CityPickerSheet: React.FC<CityPickerSheetProps> = ({
   const [customName, setCustomName] = useState('');
   const [customProvince, setCustomProvince] = useState<ProvinceId>('punjab');
   const [customError, setCustomError] = useState('');
+
+  useEffect(() => {
+    if (open && initialSearchQuery.trim()) {
+      setQuery(initialSearchQuery.trim());
+      setCustomName(normalizeCustomCityName(initialSearchQuery.trim()));
+    }
+  }, [open, initialSearchQuery]);
 
   const lastUsed = useMemo(() => (open ? readLastUsedCity() : null), [open]);
 
@@ -455,6 +465,96 @@ export const CityPickerField: React.FC<CityPickerFieldProps> = ({
   variant = 'light',
 }) => {
   const [open, setOpen] = useState(false);
+  const [sheetInitialQuery, setSheetInitialQuery] = useState('');
+  const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [interimText, setInterimText] = useState('');
+  const [voiceError, setVoiceError] = useState('');
+  const [voiceStatusNote, setVoiceStatusNote] = useState('');
+  const [fuzzyConfirmCity, setFuzzyConfirmCity] = useState<CityEntry | null>(null);
+  const voiceHandleRef = useRef<{ stop: () => void } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      voiceHandleRef.current?.stop();
+    };
+  }, []);
+
+  const commitSpokenEntry = (entry: CityEntry) => {
+    triggerHaptic(14);
+    const next: CitySelectionValue = {
+      city: entry.en,
+      cityId: entry.id,
+      province: entry.province,
+      customCity: null,
+    };
+    writeLastUsedCity(next);
+    onChange(next);
+    setFuzzyConfirmCity(null);
+    setVoiceStatusNote(
+      language === 'ur'
+        ? `منتخب شہر: ${entry.ur} (${getProvinceLabel(entry.province, 'ur')})`
+        : `Selected: ${entry.en} (${getProvinceLabel(entry.province, 'en')})`
+    );
+  };
+
+  const handleToggleVoiceCity = () => {
+    triggerHaptic(14);
+    setVoiceError('');
+    setVoiceStatusNote('');
+
+    if (listening && voiceHandleRef.current) {
+      voiceHandleRef.current.stop();
+      return;
+    }
+    if (transcribing) return;
+
+    setFuzzyConfirmCity(null);
+    setInterimText('');
+    setSheetInitialQuery('');
+
+    voiceHandleRef.current = startFastVoiceDictation(language, {
+      fieldHint: 'Pakistani city name (e.g. Lahore, Karachi, Islamabad, Faisalabad, Multan, Peshawar, Quetta)',
+      onStart: () => {
+        setListening(true);
+        setTranscribing(false);
+      },
+      onInterim: (partial) => {
+        setInterimText(partial);
+      },
+      onTranscribing: () => {
+        setListening(false);
+        setTranscribing(true);
+      },
+      onFinal: (spoken) => {
+        setListening(false);
+        setTranscribing(false);
+        setInterimText('');
+        const resolved = resolveCityFromTextOrSpeech(spoken);
+        if (resolved.city && resolved.confidence === 'exact') {
+          commitSpokenEntry(resolved.city);
+          return;
+        }
+        if (resolved.city) {
+          setFuzzyConfirmCity(resolved.city);
+          return;
+        }
+        // Not in master list -> open full dropdown sheet pre-filled so user can select or save custom city
+        setSheetInitialQuery(spoken.trim());
+        setOpen(true);
+      },
+      onError: (urMsg, enMsg) => {
+        setListening(false);
+        setTranscribing(false);
+        setInterimText('');
+        setVoiceError(language === 'ur' ? urMsg : enMsg);
+      },
+      onEnd: () => {
+        setListening(false);
+        setTranscribing(false);
+      },
+    });
+  };
 
   const displayTitle = value.city
     ? getLocalizedCityName(value.city, language, value.province)
@@ -462,50 +562,170 @@ export const CityPickerField: React.FC<CityPickerFieldProps> = ({
       ? t('allPakistan', language)
       : placeholder || t('selectCity', language);
 
-  const displayProv = value.city && value.province ? getProvinceLabel(value.province, language) : '';
+  const displayProv =
+    value.city && value.province
+      ? getProvinceLabel(value.province, language)
+      : language === 'ur'
+        ? `${PAKISTAN_CITIES.length}+ پاکستانی شہر · فہرست کھولیں`
+        : `${PAKISTAN_CITIES.length}+ Pakistan cities · Tap to choose`;
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {label && (
         <label className="block type-caption font-medium text-[#292D3A]">
           {label} {required && <span className="text-[#E5484D]">*</span>}
         </label>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          triggerHaptic(12);
-          setOpen(true);
-        }}
-        className={`w-full min-h-[56px] px-4 py-2.5 rounded-[16px] flex items-center justify-between gap-3 text-start border transition-all active:scale-[0.99] ${
-          variant === 'white'
-            ? 'bg-white border-[#292D3A]/15 text-[#292D3A]'
-            : 'bg-[#D7E8FA]/45 border-transparent hover:bg-[#D7E8FA]/70 text-[#292D3A]'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <MapPin className="w-5 h-5 text-[#3B1EFF] shrink-0" strokeWidth={2} />
-          <div className="min-w-0">
-            <div className="type-body font-medium truncate">
-              {displayTitle}
-            </div>
-            {displayProv && (
-              <div className="type-micro text-[#292D3A]/60 truncate">
-                {displayProv}
+
+      <div className="flex items-stretch gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(12);
+            setSheetInitialQuery('');
+            setOpen(true);
+          }}
+          className={`flex-1 min-w-0 min-h-[56px] px-4 py-2.5 rounded-[16px] flex items-center justify-between gap-3 text-start border transition-all active:scale-[0.99] ${
+            variant === 'white'
+              ? 'bg-white border-[#292D3A]/15 text-[#292D3A]'
+              : 'bg-[#D7E8FA]/45 border-transparent hover:bg-[#D7E8FA]/70 text-[#292D3A]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <MapPin className="w-5 h-5 text-[#3B1EFF] shrink-0" strokeWidth={2} />
+            <div className="min-w-0">
+              <div className={`type-body font-medium truncate ${!value.city && !allowAllPakistan ? 'text-[#292D3A]/60' : 'text-[#292D3A]'}`}>
+                {displayTitle}
               </div>
-            )}
+              {displayProv && (
+                <div className="type-micro text-[#292D3A]/60 truncate">
+                  {displayProv}
+                </div>
+              )}
+            </div>
+          </div>
+          <ChevronDown className="w-5 h-5 text-[#292D3A]/55 shrink-0" strokeWidth={2} />
+        </button>
+
+        {/* Speak button right next to City Dropdown */}
+        <button
+          type="button"
+          onClick={handleToggleVoiceCity}
+          disabled={transcribing}
+          aria-label={language === 'ur' ? 'شہر کا نام بولیں' : 'Speak city name'}
+          className={`min-h-[56px] px-3.5 rounded-[16px] inline-flex items-center justify-center gap-1.5 type-caption font-medium shrink-0 transition-all active:scale-[0.96] disabled:opacity-60 ${
+            listening
+              ? 'bg-[#5DF9C0] text-[#292D3A] ring-2 ring-[#3B1EFF]'
+              : transcribing
+                ? 'bg-[#D7E8FA] text-[#3B1EFF]'
+                : 'bg-[#3B1EFF] text-white'
+          }`}
+        >
+          {transcribing ? (
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" strokeWidth={2.2} />
+          ) : listening ? (
+            <Square className="w-4 h-4 fill-current shrink-0" strokeWidth={2.2} />
+          ) : (
+            <Mic className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+          )}
+          <span className="whitespace-nowrap">
+            {listening
+              ? language === 'ur'
+                ? 'روکیں'
+                : 'Stop'
+              : transcribing
+                ? '...'
+                : language === 'ur'
+                  ? 'بولیں'
+                  : 'Speak'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            stopSpeaking();
+            speakText(
+              language === 'ur'
+                ? 'پاکستان کے کسی بھی شہر کا نام بولیں یا فہرست کھول کر منتخب کریں۔'
+                : 'Speak any city name in Pakistan or open the dropdown to select.',
+              language
+            );
+          }}
+          aria-label={language === 'ur' ? 'ہدایت سنیں' : 'Listen to prompt'}
+          className="min-h-[56px] min-w-[48px] rounded-[16px] bg-[#D7E8FA]/55 text-[#3B1EFF] inline-flex items-center justify-center shrink-0 active:scale-[0.96]"
+        >
+          <Volume2 className="w-4 h-4" strokeWidth={2} />
+        </button>
+      </div>
+
+      {listening && (
+        <div className="px-3.5 py-2 rounded-[12px] bg-[#5DF9C0]/25 text-[#292D3A] type-caption font-medium">
+          {interimText
+            ? `${language === 'ur' ? 'سنا گیا' : 'Heard'}: ${interimText}`
+            : language === 'ur'
+              ? 'شہر کا نام بولیں (مثلاً فیصل آباد، ملتان، پشاور)...'
+              : 'Speak city name (e.g. Faisalabad, Multan, Peshawar)...'}
+        </div>
+      )}
+
+      {fuzzyConfirmCity && (
+        <div className="p-3.5 rounded-[14px] bg-[#5DF9C0]/25 border border-[#5DF9C0] flex flex-wrap items-center justify-between gap-2 animate-card-in">
+          <span className="type-caption font-medium text-[#292D3A]">
+            {language === 'ur'
+              ? `کیا آپ کا شہر ${fuzzyConfirmCity.ur} (${getProvinceLabel(fuzzyConfirmCity.province, 'ur')}) ہے؟`
+              : `Did you mean ${fuzzyConfirmCity.en} (${getProvinceLabel(fuzzyConfirmCity.province, 'en')})?`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => commitSpokenEntry(fuzzyConfirmCity)}
+              className="min-h-[38px] px-3.5 rounded-[10px] bg-[#3B1EFF] text-white type-caption font-medium"
+            >
+              {language === 'ur' ? 'ہاں، منتخب کریں' : 'Yes'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFuzzyConfirmCity(null);
+                setOpen(true);
+              }}
+              className="min-h-[38px] px-3 rounded-[10px] bg-white border border-[#292D3A]/15 text-[#292D3A] type-caption font-medium"
+            >
+              {language === 'ur' ? 'فہرست' : 'List'}
+            </button>
           </div>
         </div>
-        <ChevronDown className="w-5 h-5 text-[#292D3A]/55 shrink-0" strokeWidth={2} />
-      </button>
+      )}
+
+      {voiceStatusNote && !listening && !fuzzyConfirmCity && (
+        <div className="px-3 py-1.5 rounded-[10px] bg-[#5DF9C0]/20 text-[#292D3A] type-micro font-medium inline-flex items-center gap-1.5">
+          <Check className="w-3.5 h-3.5 text-[#3B1EFF]" strokeWidth={2.5} />
+          <span>{voiceStatusNote}</span>
+        </div>
+      )}
+
+      {voiceError && (
+        <div className="px-3 py-1.5 rounded-[10px] bg-[#E5484D]/10 text-[#E5484D] type-micro font-medium">
+          {voiceError}
+        </div>
+      )}
 
       <CityPickerSheet
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          setOpen(false);
+          setSheetInitialQuery('');
+        }}
         value={value}
-        onSelect={onChange}
+        onSelect={(next) => {
+          setVoiceStatusNote('');
+          setFuzzyConfirmCity(null);
+          onChange(next);
+        }}
         language={language}
         allowAllPakistan={allowAllPakistan}
+        initialSearchQuery={sheetInitialQuery}
       />
     </div>
   );

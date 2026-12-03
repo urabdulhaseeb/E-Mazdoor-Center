@@ -59,6 +59,7 @@ describe('Firestore Security Rules (Security Invariants)', () => {
     expect(rulesText).toMatch(/match \/customSkills\/\{skillKey\}[\s\S]*?incoming\(\)\.usageCount == existing\(\)\.usageCount \+ 1/);
     expect(rulesText).toContain('isValidCustomSkillsList(data.customSkills, 3)');
     expect(rulesText).toContain('isValidCustomSkillsList(data.customSkills, 2)');
+    expect(rulesText).toContain('isValidCustomSkillEntry(arr[1])');
   });
 
   it('restricts job creation to contractors and validates wageMin <= wageMax, headcount 1..50, description <= 1000', () => {
@@ -67,6 +68,8 @@ describe('Firestore Security Rules (Security Invariants)', () => {
     expect(rulesText).toContain('isValidString(data.description, 0, 1000)');
     expect(rulesText).toContain('data.wageMin <= data.wageMax');
     expect(rulesText).toContain('data.index >= 0 && data.index <= 3');
+    expect(rulesText).toContain("'addressParts'");
+    expect(rulesText).toContain("'localityHint'");
   });
 
   it('restricts applications to verified workers on open jobs with deterministic 1-per-job ID', () => {
