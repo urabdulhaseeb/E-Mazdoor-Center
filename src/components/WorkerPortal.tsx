@@ -35,21 +35,27 @@ import {
 } from '../lib/firestoreData.ts';
 import { speakText } from '../lib/voice.ts';
 import {
-  CITIES,
+  formatCombinedSkillLabels,
+  getLocalizedCityName,
   getSkillLabel,
-  PAKISTAN_AREAS,
-  SKILL_TAXONOMY,
+  normalizeCityValue,
+  type ProvinceId,
   type SkillId,
 } from '../../shared/taxonomy.ts';
 import { t } from '../../shared/i18n.ts';
 import type {
+  AddressParts,
   ApplicationDoc,
   ConversationDoc,
+  CustomCityInfo,
+  CustomSkillEntry,
   DealDoc,
+  GeoCoords,
   JobDoc,
   NotificationDoc,
   OfferDoc,
   SavedJobDoc,
+  WillingToWorkIn,
 } from '../../shared/types.ts';
 import { SpeakButton } from './SpeakButton.tsx';
 import { NegotiationView } from './NegotiationView.tsx';
@@ -67,6 +73,9 @@ import {
   triggerHaptic,
 } from './ui/DesignSystem.tsx';
 import { VoiceInput } from './ui/VoiceField.tsx';
+import { CityPickerField, readLastUsedCity, WillingToWorkSelector } from './ui/CityPicker.tsx';
+import { SkillBadgeList, SkillPicker } from './ui/SkillPicker.tsx';
+import { AddressField } from './ui/AddressField.tsx';
 
 type WorkerTab =
   | 'home'
@@ -82,9 +91,18 @@ type WorkerTab =
 interface WorkerDraft {
   displayName?: string;
   skills: SkillId[];
+  customSkills: CustomSkillEntry[];
   experienceYears?: number;
-  area?: string;
-  city?: 'Karachi' | 'Lahore';
+  city: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  willingToWorkIn: WillingToWorkIn;
+  address: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  showLocalityHint: boolean;
+  coords?: GeoCoords | null;
   wageMin?: number;
   wageMax?: number;
   availability: string[];
@@ -113,15 +131,48 @@ export const WorkerPortal: React.FC = () => {
 
   // Profile setup / editor state
   const [openedProfileEditor, setOpenedProfileEditor] = useState(false);
-  const [draft, setDraft] = useState<WorkerDraft>({
-    displayName: workerProfile?.displayName || userDoc?.name || '',
-    skills: workerProfile?.skills || [],
-    experienceYears: workerProfile?.experienceYears,
-    area: workerProfile?.area || '',
-    city: workerProfile?.city || 'Karachi',
-    wageMin: workerProfile?.wageMin,
-    wageMax: workerProfile?.wageMax,
-    availability: workerProfile?.availability || ['daily'],
+  const [draft, setDraft] = useState<WorkerDraft>(() => {
+    if (workerProfile) {
+      const ci = normalizeCityValue(workerProfile.city, workerProfile.province, workerProfile.customCity);
+      return {
+        displayName: workerProfile.displayName || userDoc?.name || '',
+        skills: workerProfile.skills || [],
+        customSkills: workerProfile.customSkills || [],
+        experienceYears: workerProfile.experienceYears,
+        city: ci.city,
+        cityId: workerProfile.cityId || ci.cityId,
+        province: workerProfile.province || ci.province,
+        customCity: workerProfile.customCity ?? ci.customCity,
+        willingToWorkIn: workerProfile.willingToWorkIn || { scope: 'home_only', cities: [] },
+        address: workerProfile.address || '',
+        addressParts: workerProfile.addressParts,
+        localityHint: workerProfile.localityHint || '',
+        showLocalityHint: workerProfile.showLocalityHint ?? true,
+        coords: workerProfile.coords || null,
+        wageMin: workerProfile.wageMin,
+        wageMax: workerProfile.wageMax,
+        availability: workerProfile.availability || ['daily'],
+      };
+    }
+    const lastCity = readLastUsedCity();
+    return {
+      displayName: userDoc?.name || '',
+      skills: [],
+      customSkills: [],
+      experienceYears: undefined,
+      city: lastCity?.city || '',
+      cityId: lastCity?.cityId || '',
+      province: lastCity?.province,
+      customCity: lastCity?.customCity || null,
+      willingToWorkIn: { scope: 'home_only', cities: [] },
+      address: '',
+      localityHint: '',
+      showLocalityHint: true,
+      coords: null,
+      wageMin: undefined,
+      wageMax: undefined,
+      availability: ['daily'],
+    };
   });
   const [savingProfile, setSavingProfile] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -129,12 +180,22 @@ export const WorkerPortal: React.FC = () => {
   // Keep draft synced if workerProfile loads later
   useEffect(() => {
     if (workerProfile) {
+      const ci = normalizeCityValue(workerProfile.city, workerProfile.province, workerProfile.customCity);
       setDraft({
         displayName: workerProfile.displayName,
-        skills: workerProfile.skills,
+        skills: workerProfile.skills || [],
+        customSkills: workerProfile.customSkills || [],
         experienceYears: workerProfile.experienceYears,
-        area: workerProfile.area,
-        city: workerProfile.city,
+        city: ci.city,
+        cityId: workerProfile.cityId || ci.cityId,
+        province: workerProfile.province || ci.province,
+        customCity: workerProfile.customCity ?? ci.customCity,
+        willingToWorkIn: workerProfile.willingToWorkIn || { scope: 'home_only', cities: [] },
+        address: workerProfile.address || '',
+        addressParts: workerProfile.addressParts,
+        localityHint: workerProfile.localityHint || '',
+        showLocalityHint: workerProfile.showLocalityHint ?? true,
+        coords: workerProfile.coords || null,
         wageMin: workerProfile.wageMin,
         wageMax: workerProfile.wageMax,
         availability: workerProfile.availability,
@@ -227,24 +288,40 @@ export const WorkerPortal: React.FC = () => {
   }, [uid]);
 
   const persistDraftToFirestore = async (target: WorkerDraft) => {
-    if (!target.skills.length || !target.area || !target.wageMin) {
+    const hasSkill = target.skills.length > 0 || target.customSkills.length > 0;
+    if (!hasSkill || !target.city.trim() || !target.wageMin) {
       setFeedback(
         language === 'ur'
-          ? 'کم از کم ایک ہنر، علاقہ اور کم از کم دیہاڑی درج کریں۔'
-          : 'Please provide at least one skill, area, and minimum daily wage.'
+          ? 'کم از کم ایک ہنر، شہر اور کم از کم دیہاڑی درج کریں۔'
+          : 'Please provide at least one skill, city, and minimum daily wage.'
       );
       return;
     }
     setSavingProfile(true);
     setFeedback('');
     try {
+      const effectiveSkills: SkillId[] =
+        target.skills.length > 0
+          ? target.skills
+          : [target.customSkills[0]?.mappedSkillId || 'helper'];
+      const ci = normalizeCityValue(target.city, target.province, target.customCity);
+
       await saveWorkerProfileAndDirectory({
         uid,
         displayName: target.displayName || userDoc!.name,
-        skills: target.skills,
+        skills: effectiveSkills,
+        customSkills: target.customSkills,
         experienceYears: target.experienceYears ?? 1,
-        area: target.area,
-        city: target.city || 'Karachi',
+        city: ci.city,
+        cityId: target.cityId || ci.cityId,
+        province: target.province || ci.province,
+        customCity: target.customCity ?? ci.customCity,
+        willingToWorkIn: target.willingToWorkIn,
+        address: target.address,
+        addressParts: target.addressParts,
+        localityHint: target.localityHint,
+        showLocalityHint: target.showLocalityHint,
+        coords: target.coords,
         wageMin: target.wageMin,
         wageMax: Math.max(target.wageMin, target.wageMax || target.wageMin + 500),
         availability: target.availability.length ? target.availability : ['daily'],
@@ -273,9 +350,9 @@ export const WorkerPortal: React.FC = () => {
   };
 
   const progressSteps = [
-    { key: 'skills', done: draft.skills.length > 0, ur: 'ہنر', en: 'Skills' },
+    { key: 'skills', done: draft.skills.length + draft.customSkills.length > 0, ur: 'ہنر', en: 'Skills' },
     { key: 'exp', done: draft.experienceYears !== undefined, ur: 'تجربہ', en: 'Exp' },
-    { key: 'area', done: Boolean(draft.area && draft.city), ur: 'علاقہ', en: 'Area' },
+    { key: 'city', done: Boolean(draft.city), ur: 'شہر', en: 'City' },
     { key: 'wage', done: Boolean(draft.wageMin), ur: 'دیہاڑی', en: 'Wage' },
     { key: 'avail', done: draft.availability.length > 0, ur: 'دن', en: 'Days' },
   ];
@@ -284,7 +361,6 @@ export const WorkerPortal: React.FC = () => {
   const activeDeals = deals.filter((d) => d.status === 'confirmed' || d.status === 'in_progress');
   const completedDeals = deals.filter((d) => d.status === 'completed' || d.status === 'disputed');
   const BackArrow = language === 'ur' ? ArrowRight : ArrowLeft;
-  const cityAreas = PAKISTAN_AREAS.filter((a) => a.city === (draft.city || 'Karachi'));
 
   const allApplications = [...applications, ...localDemoApps.filter((d) => !applications.some((a) => a.id === d.id))];
   const allConversations = [...conversations, ...localDemoConvs.filter((d) => !conversations.some((c) => c.id === d.id))];
@@ -322,8 +398,8 @@ export const WorkerPortal: React.FC = () => {
   const screenReadAloud =
     tab === 'explore'
       ? language === 'ur'
-        ? 'یہاں کراچی اور لاہور کے تازہ کام دستیاب ہیں۔ کسی بھی کام پر دلچسپی یا پیغام دبائیں۔'
-        : 'Browse live jobs in Karachi and Lahore. Tap Interested or Message on any listing.'
+        ? 'یہاں پاکستان بھر کے تازہ کام دستیاب ہیں۔ کسی بھی کام پر دلچسپی یا پیغام دبائیں۔'
+        : 'Browse live jobs across Pakistan. Tap Interested or Message on any listing.'
       : tab === 'messages'
         ? language === 'ur'
           ? `آپ کے ${allConversations.length} چیٹس اور ${unreadMessagesCount} نئے پیغامات ہیں۔`
@@ -375,7 +451,7 @@ export const WorkerPortal: React.FC = () => {
               </h1>
               <p className="type-caption text-[#292D3A]/65 truncate">
                 {workerProfile
-                  ? `${workerProfile.skills.map((s) => getSkillLabel(s, language)).join(' · ')} · ${workerProfile.area}`
+                  ? `${formatCombinedSkillLabels(workerProfile.skills, workerProfile.customSkills, language, 3)} · ${getLocalizedCityName(workerProfile.city, language, workerProfile.province)}`
                   : language === 'ur'
                     ? 'کام شروع کرنے کے لیے اپنی پروفائل مکمل کریں'
                     : 'Complete your profile below to get job offers'}
@@ -449,8 +525,8 @@ export const WorkerPortal: React.FC = () => {
               </div>
               <p className="type-caption text-white/80">
                 {language === 'ur'
-                  ? 'کراچی اور لاہور کے فوری اور روزانہ کام دیکھیں، محفوظ کریں اور ٹھیکیدار کو پیغام بھیجیں۔'
-                  : 'Browse live Karachi & Lahore listings, save favorites & message contractors directly.'}
+                  ? 'پاکستان بھر کے فوری اور روزانہ کام دیکھیں، محفوظ کریں اور ٹھیکیدار کو پیغام بھیجیں۔'
+                  : 'Browse live listings across Pakistan, save favorites & message contractors directly.'}
               </p>
             </div>
             <span className="min-h-[44px] px-4 rounded-full bg-[#5DF9C0] text-[#292D3A] type-caption font-medium flex items-center shrink-0">
@@ -495,7 +571,7 @@ export const WorkerPortal: React.FC = () => {
                     : `${formatWage(workerProfile.wageMin, language)} – ${formatWage(workerProfile.wageMax, language)} · ${workerProfile.experienceYears} yrs exp`
                   : language === 'ur'
                     ? 'ہر خانے میں مائیک دبا کر بولیں یا ٹائپ کریں'
-                    : 'Fill your skills, area & wage using voice or tap'}
+                    : 'Fill your skills, city & wage using voice or tap'}
               </p>
             </div>
             <button
@@ -603,36 +679,16 @@ export const WorkerPortal: React.FC = () => {
               placeholder={language === 'ur' ? 'مثلاً محمد طارق' : 'e.g. Muhammad Tariq'}
             />
 
-            <div className="space-y-3">
-              <label className="block type-heading text-[#292D3A]">
-                {language === 'ur' ? '1. ہنر چنیں' : '1. Select Skills'}
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {SKILL_TAXONOMY.map((sk) => {
-                  const selected = draft.skills.includes(sk.id);
-                  return (
-                    <button
-                      key={sk.id}
-                      type="button"
-                      onClick={() =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          skills: selected ? prev.skills.filter((s) => s !== sk.id) : [...prev.skills, sk.id],
-                        }))
-                      }
-                      className={`min-h-[64px] p-3 rounded-[16px] type-caption font-medium flex flex-col items-center justify-center gap-1.5 active:scale-[0.98] transition-all ${
-                        selected ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
-                      }`}
-                    >
-                      <Wrench className="w-4 h-4" strokeWidth={2} />
-                      <span className="text-center leading-tight">
-                        {language === 'ur' ? sk.labelUr : sk.labelEn}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <SkillPicker
+              label={language === 'ur' ? '1. ہنر چنیں' : '1. Select Skills'}
+              mode="multiple"
+              selectedSkills={draft.skills}
+              onChangeSkills={(next) => setDraft((prev) => ({ ...prev, skills: next }))}
+              customSkills={draft.customSkills}
+              onChangeCustomSkills={(next) => setDraft((prev) => ({ ...prev, customSkills: next }))}
+              maxCustom={3}
+              language={language}
+            />
 
             {/* Experience with inline Voice + Stepper */}
             <div className="space-y-2.5">
@@ -681,54 +737,83 @@ export const WorkerPortal: React.FC = () => {
               </div>
             </div>
 
-            {/* City & Area (Voice + quick dropdown) */}
-            <div className="space-y-3">
-              <label className="block type-heading text-[#292D3A]">
-                {language === 'ur' ? '3. شہر اور علاقہ' : '3. City & Area'}
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                {CITIES.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() =>
-                      setDraft((p) => ({
-                        ...p,
-                        city: c,
-                        area: PAKISTAN_AREAS.find((a) => a.city === c)?.area || '',
-                      }))
-                    }
-                    className={`min-h-[56px] rounded-[16px] type-body font-medium transition-all ${
-                      draft.city === c ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
-                    }`}
-                  >
-                    {c}
-                  </button>
-                ))}
+            {/* City, Travel Scope & Full Address (optional) */}
+            <div className="space-y-4">
+              <div className="type-heading text-[#292D3A]">
+                {language === 'ur' ? '3. شہر اور پتہ' : '3. City & Address'}
               </div>
-              <VoiceInput
-                id="worker-profile-area"
-                label={language === 'ur' ? 'علاقہ بولیں یا لکھیں' : 'Area (speak or type)'}
-                promptText={language === 'ur' ? 'اپنے علاقے کا نام بولیں یا لکھیں' : 'Speak or type your neighborhood'}
-                value={draft.area || ''}
-                onChange={(v) => setDraft((p) => ({ ...p, area: v }))}
-                language={language}
-                placeholder={language === 'ur' ? 'مثلاً گلشن اقبال' : 'e.g. Gulshan-e-Iqbal'}
-              />
-              <select
-                value={cityAreas.some((a) => a.area === draft.area) ? draft.area : ''}
-                onChange={(e) => {
-                  if (e.target.value) setDraft((p) => ({ ...p, area: e.target.value }));
+
+              <CityPickerField
+                label={t('city', language)}
+                required
+                value={{
+                  city: draft.city,
+                  cityId: draft.cityId,
+                  province: draft.province,
+                  customCity: draft.customCity,
                 }}
-                className="w-full min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                onChange={(picked) =>
+                  setDraft((p) => ({
+                    ...p,
+                    city: picked.city,
+                    cityId: picked.cityId,
+                    province: picked.province,
+                    customCity: picked.customCity,
+                  }))
+                }
+                language={language}
+              />
+
+              {draft.city && (
+                <WillingToWorkSelector
+                  homeCity={draft.city}
+                  homeProvince={draft.province}
+                  value={draft.willingToWorkIn}
+                  onChange={(next) => setDraft((p) => ({ ...p, willingToWorkIn: next }))}
+                  language={language}
+                />
+              )}
+
+              <AddressField
+                id="worker-profile-address"
+                city={draft.city}
+                value={{
+                  address: draft.address,
+                  addressParts: draft.addressParts,
+                  localityHint: draft.localityHint,
+                  coords: draft.coords,
+                }}
+                onChange={(addrVal) =>
+                  setDraft((p) => ({
+                    ...p,
+                    address: addrVal.address,
+                    addressParts: addrVal.addressParts,
+                    localityHint: addrVal.localityHint,
+                    coords: addrVal.coords,
+                  }))
+                }
+                language={language}
+                showGeolocation
+              />
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.showLocalityHint}
+                onClick={() => setDraft((p) => ({ ...p, showLocalityHint: !p.showLocalityHint }))}
+                className="w-full min-h-[52px] px-4 py-2.5 rounded-[16px] bg-[#D7E8FA]/35 flex items-center justify-between gap-3 text-start"
               >
-                <option value="">{language === 'ur' ? 'یا فہرست سے علاقہ چنیں' : 'Or pick from area list'}</option>
-                {cityAreas.map((a) => (
-                  <option key={a.area} value={a.area}>
-                    {language === 'ur' ? `${a.areaUr} (${a.area})` : a.area}
-                  </option>
-                ))}
-              </select>
+                <span className="type-caption font-medium text-[#292D3A]">
+                  {t('showLocalityHint', language)}
+                </span>
+                <span
+                  className={`px-3 py-1 rounded-full text-[12px] font-medium shrink-0 ${
+                    draft.showLocalityHint ? 'bg-[#5DF9C0] text-[#292D3A]' : 'bg-[#292D3A]/15 text-[#292D3A]/70'
+                  }`}
+                >
+                  {draft.showLocalityHint ? (language === 'ur' ? 'آن' : 'On') : language === 'ur' ? 'بند' : 'Off'}
+                </span>
+              </button>
             </div>
 
             {/* Daily Wage Range with Inline Voice */}
@@ -817,7 +902,6 @@ export const WorkerPortal: React.FC = () => {
                   wageMin: minW,
                   wageMax: maxW,
                   experienceYears: draft.experienceYears ?? 2,
-                  area: (draft.area || '').trim() || cityAreas[0]?.area || 'Gulshan-e-Iqbal',
                 });
               }}
               className="w-full min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-50"
@@ -879,14 +963,18 @@ export const WorkerPortal: React.FC = () => {
                       <SpeakButton
                         text={
                           language === 'ur'
-                            ? `${offer.contractorName} نے ${offer.area} میں ${offer.date} کو کام کے لیے ${offer.offeredWage} روپے روزانہ کی پیشکش کی ہے۔`
-                            : `${offer.contractorName} offered PKR ${offer.offeredWage} per day in ${offer.area} on ${offer.date}.`
+                            ? `${offer.contractorName} نے ${offer.address || offer.localityHint || getLocalizedCityName(offer.city, 'ur', offer.province)} میں ${offer.date} کو کام کے لیے ${offer.offeredWage} روپے روزانہ کی پیشکش کی ہے۔`
+                            : `${offer.contractorName} offered PKR ${offer.offeredWage} per day in ${offer.address || offer.localityHint || offer.city} on ${offer.date}.`
                         }
                         language={language}
                         compact
                       />
                     </div>
                   </div>
+
+                  {offer.customSkills && offer.customSkills.length > 0 && (
+                    <SkillBadgeList customSkills={offer.customSkills} language={language} compact />
+                  )}
 
                   {/* Wage is the biggest element on the card */}
                   <div className="py-2">
@@ -896,7 +984,12 @@ export const WorkerPortal: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 type-caption text-[#292D3A]/65 mt-1">
                       <span className="inline-flex items-center gap-1">
                         <MapPin className="w-4 h-4 shrink-0" strokeWidth={2} />
-                        {offer.area}, {offer.city} · {offer.distanceKm} km
+                        {offer.address
+                          ? `${offer.address}, ${getLocalizedCityName(offer.city, language, offer.province)}`
+                          : offer.localityHint
+                            ? `${offer.localityHint}, ${getLocalizedCityName(offer.city, language, offer.province)}`
+                            : getLocalizedCityName(offer.city, language, offer.province)}{' '}
+                        · {offer.distanceKm} km
                       </span>
                       <span className="tabular-nums">
                         {offer.date} · {offer.startTime} ·{' '}
@@ -997,7 +1090,11 @@ export const WorkerPortal: React.FC = () => {
                   <div className="flex items-center gap-1.5">
                     <MapPin className="w-4 h-4 text-[#3B1EFF] shrink-0" strokeWidth={2} />
                     <span>
-                      {deal.area}, {deal.city}
+                      {deal.address
+                        ? `${deal.address}, ${getLocalizedCityName(deal.city, language, deal.province)}`
+                        : deal.localityHint
+                          ? `${deal.localityHint}, ${getLocalizedCityName(deal.city, language, deal.province)}`
+                          : getLocalizedCityName(deal.city, language, deal.province)}
                     </span>
                   </div>
                   {(deal.terms?.mealIncluded || deal.terms?.transportIncluded) && (
@@ -1038,7 +1135,9 @@ export const WorkerPortal: React.FC = () => {
                       <span>{language === 'ur' ? 'کال' : 'Call'}</span>
                     </a>
                     <a
-                      href={`https://maps.google.com/?q=${encodeURIComponent(`${deal.area}, ${deal.city}, Pakistan`)}`}
+                      href={`https://maps.google.com/?q=${encodeURIComponent(
+                        `${deal.address || deal.localityHint || ''} ${deal.city}, Pakistan`.trim()
+                      )}`}
                       target="_blank"
                       rel="noreferrer"
                       className="min-h-[52px] px-3 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-caption font-medium inline-flex items-center justify-center gap-1.5 active:scale-[0.98]"
@@ -1080,7 +1179,9 @@ export const WorkerPortal: React.FC = () => {
                 {workerProfile?.displayName || userDoc?.name}
               </h2>
               <p className="type-caption text-[#292D3A]/65">
-                {workerProfile ? `${workerProfile.area}, ${workerProfile.city}` : userDoc?.phone}
+                {workerProfile
+                  ? `${workerProfile.address ? `${workerProfile.address}, ` : ''}${getLocalizedCityName(workerProfile.city, language, workerProfile.province)}`
+                  : userDoc?.phone}
               </p>
             </div>
           </div>
@@ -1111,17 +1212,27 @@ export const WorkerPortal: React.FC = () => {
             <div className="space-y-4">
               <div className="space-y-2">
                 <div className="type-caption text-[#292D3A]/65">{language === 'ur' ? 'ہنر' : 'Skills'}</div>
-                <div className="flex flex-wrap gap-2">
-                  {workerProfile.skills.map((s) => (
-                    <span
-                      key={s}
-                      className="px-4 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium"
-                    >
-                      {getSkillLabel(s, language)}
-                    </span>
-                  ))}
-                </div>
+                <SkillBadgeList
+                  skills={workerProfile.skills}
+                  customSkills={workerProfile.customSkills}
+                  language={language}
+                />
               </div>
+
+              {workerProfile.willingToWorkIn && workerProfile.willingToWorkIn.scope !== 'home_only' && (
+                <div className="p-3.5 rounded-[14px] bg-[#D7E8FA]/35 type-caption text-[#292D3A]">
+                  <span className="text-[#292D3A]/65">{t('alsoWillingToWorkIn', language)}: </span>
+                  <span className="font-medium">
+                    {workerProfile.willingToWorkIn.scope === 'pakistan'
+                      ? t('anywhereInPakistan', language)
+                      : workerProfile.willingToWorkIn.scope === 'province'
+                        ? t('anywhereInProvince', language)
+                        : workerProfile.willingToWorkIn.cities
+                            .map((c) => getLocalizedCityName(c, language))
+                            .join(' · ')}
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-4 type-caption pt-2">
                 <div>

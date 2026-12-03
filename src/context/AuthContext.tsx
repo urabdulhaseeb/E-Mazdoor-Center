@@ -9,8 +9,16 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { normalizeContractorProfileDoc, normalizeWorkerProfileDoc } from '../lib/firestoreData.ts';
+import { normalizeCityValue, type ProvinceId } from '../../shared/cities.ts';
 import { buildSyntheticEmail, normalizePakistanPhone, padWorkerPin } from '../../shared/taxonomy.ts';
-import type { AppLanguage, ContractorProfileDoc, UserDoc, WorkerProfileDoc } from '../../shared/types.ts';
+import type {
+  AppLanguage,
+  ContractorProfileDoc,
+  CustomCityInfo,
+  UserDoc,
+  WorkerProfileDoc,
+} from '../../shared/types.ts';
 
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
@@ -26,7 +34,10 @@ interface AuthContextValue {
     name: string;
     phone: string;
     businessName: string;
-    city: 'Karachi' | 'Lahore';
+    city: string;
+    cityId?: string;
+    province?: ProvinceId;
+    customCity?: CustomCityInfo | null;
     password: string;
   }) => Promise<void>;
   loginContractor: (params: { phone: string; password: string }) => Promise<void>;
@@ -35,7 +46,10 @@ interface AuthContextValue {
     name?: string;
     phone?: string;
     businessName?: string;
-    city?: 'Karachi' | 'Lahore';
+    city?: string;
+    cityId?: string;
+    province?: ProvinceId;
+    customCity?: CustomCityInfo | null;
   }) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -100,7 +114,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return 'ur';
   });
 
-  // Sync HTML lang & RTL/LTR direction whenever language changes
   useEffect(() => {
     document.documentElement.lang = language;
     document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
@@ -123,7 +136,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [userDoc]
   );
 
-  // Subscribe to Firebase Auth & user documents
   useEffect(() => {
     let unsubUser: (() => void) | null = null;
     let unsubWorker: (() => void) | null = null;
@@ -164,7 +176,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               unsubWorker = onSnapshot(
                 doc(db, 'workerProfiles', fbUser.uid),
                 (wSnap) => {
-                  setWorkerProfile(wSnap.exists() ? (wSnap.data() as WorkerProfileDoc) : null);
+                  setWorkerProfile(
+                    wSnap.exists() ? normalizeWorkerProfileDoc(wSnap.data() as WorkerProfileDoc) : null
+                  );
                 },
                 (err) => handleFirestoreError(err, OperationType.GET, `workerProfiles/${fbUser.uid}`)
               );
@@ -172,7 +186,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               unsubContractor = onSnapshot(
                 doc(db, 'contractorProfiles', fbUser.uid),
                 (cSnap) => {
-                  setContractorProfile(cSnap.exists() ? (cSnap.data() as ContractorProfileDoc) : null);
+                  setContractorProfile(
+                    cSnap.exists() ? normalizeContractorProfileDoc(cSnap.data() as ContractorProfileDoc) : null
+                  );
                 },
                 (err) => handleFirestoreError(err, OperationType.GET, `contractorProfiles/${fbUser.uid}`)
               );
@@ -275,12 +291,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone,
       businessName,
       city,
+      province,
+      customCity,
       password,
     }: {
       name: string;
       phone: string;
       businessName: string;
-      city: 'Karachi' | 'Lahore';
+      city: string;
+      cityId?: string;
+      province?: ProvinceId;
+      customCity?: CustomCityInfo | null;
       password: string;
     }) => {
       const normalizedPhone = normalizePakistanPhone(phone);
@@ -303,6 +324,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(language === 'ur' ? 'براہ کرم پورا نام لکھیں۔' : 'Please enter your full name.');
       }
 
+      const cityInfo = normalizeCityValue(city, province, customCity);
       const syntheticEmail = buildSyntheticEmail(normalizedPhone, 'contractor');
       try {
         const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
@@ -321,7 +343,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid,
           displayName: cleanName,
           businessName: businessName.trim().slice(0, 120),
-          city,
+          city: cityInfo.city,
+          cityId: cityInfo.cityId,
+          province: cityInfo.province,
+          customCity: cityInfo.customCity || null,
+          customSkills: [],
+          address: '',
+          localityHint: '',
+          showFullAddress: false,
           avgRating: 0,
           ratingCount: 0,
           jobsPosted: 0,
@@ -373,18 +402,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone,
       businessName,
       city,
+      province,
+      customCity,
     }: {
       role: 'worker' | 'contractor';
       name?: string;
       phone?: string;
       businessName?: string;
-      city?: 'Karachi' | 'Lahore';
+      city?: string;
+      cityId?: string;
+      province?: ProvinceId;
+      customCity?: CustomCityInfo | null;
     }) => {
       try {
         const cred = await signInWithPopup(auth, googleProvider);
         const uid = cred.user.uid;
         const userRef = doc(db, 'users', uid);
         const snap = await getDoc(userRef);
+        const cityInfo = normalizeCityValue(city || 'Karachi', province, customCity);
 
         if (snap.exists()) {
           const existing = snap.data() as UserDoc;
@@ -407,7 +442,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 uid,
                 displayName: existing.name.slice(0, 100),
                 businessName: (businessName || '').trim().slice(0, 120),
-                city: city === 'Lahore' ? 'Lahore' : 'Karachi',
+                city: cityInfo.city,
+                cityId: cityInfo.cityId,
+                province: cityInfo.province,
+                customCity: cityInfo.customCity || null,
+                customSkills: [],
+                address: '',
+                localityHint: '',
+                showFullAddress: false,
                 avgRating: 0,
                 ratingCount: 0,
                 jobsPosted: 0,
@@ -443,7 +485,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             uid,
             displayName: cleanName,
             businessName: (businessName || '').trim().slice(0, 120),
-            city: city === 'Lahore' ? 'Lahore' : 'Karachi',
+            city: cityInfo.city,
+            cityId: cityInfo.cityId,
+            province: cityInfo.province,
+            customCity: cityInfo.customCity || null,
+            customSkills: [],
+            address: '',
+            localityHint: '',
+            showFullAddress: false,
             avgRating: 0,
             ratingCount: 0,
             jobsPosted: 0,

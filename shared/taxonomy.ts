@@ -1,3 +1,46 @@
+import type { AppLanguage, CustomSkillEntry } from './types.ts';
+import {
+  PAKISTAN_CITIES,
+  POPULAR_CITIES,
+  PROVINCES,
+  estimateCityDistanceKm,
+  getCitiesByProvince,
+  getCityByIdOrName,
+  getCityCoords,
+  getCityWageMultiplier,
+  getLocalizedCityName,
+  getProvinceLabel,
+  getProvinceMeta,
+  haversineKm,
+  normalizeCityValue,
+  normalizeCustomCityName,
+  resolveCityFromTextOrSpeech,
+  searchCities,
+  type CityEntry,
+  type ProvinceId,
+  type ProvinceMeta,
+} from './cities.ts';
+
+export {
+  PAKISTAN_CITIES,
+  POPULAR_CITIES,
+  PROVINCES,
+  estimateCityDistanceKm,
+  getCitiesByProvince,
+  getCityByIdOrName,
+  getCityCoords,
+  getCityWageMultiplier,
+  getLocalizedCityName,
+  getProvinceLabel,
+  getProvinceMeta,
+  haversineKm,
+  normalizeCityValue,
+  normalizeCustomCityName,
+  resolveCityFromTextOrSpeech,
+  searchCities,
+};
+export type { CityEntry, ProvinceId, ProvinceMeta };
+
 export type SkillId =
   | 'mason'
   | 'painter'
@@ -7,6 +50,8 @@ export type SkillId =
   | 'carpenter'
   | 'welder'
   | 'tile_fixer';
+
+export const OTHER_SKILL_CHIP_ID = 'other' as const;
 
 export interface SkillDefinition {
   id: SkillId;
@@ -130,86 +175,175 @@ export function normalizeSkill(raw: string): SkillId | null {
   return null;
 }
 
-export function getSkillLabel(id: SkillId, lang: 'ur' | 'en'): string {
+export function getSkillLabel(id: SkillId, lang: AppLanguage): string {
   const found = SKILL_TAXONOMY.find((s) => s.id === id);
   if (!found) return id;
   return lang === 'ur' ? `${found.labelUr} (${found.labelRoman})` : found.labelEn;
 }
 
-export interface AreaLocation {
-  city: 'Karachi' | 'Lahore';
-  area: string;
-  areaUr: string;
-  lat: number;
-  lng: number;
-}
+// ================= CUSTOM SKILLS SANITIZATION & NORMALIZATION =================
 
-export const PAKISTAN_AREAS: AreaLocation[] = [
-  // Karachi
-  { city: 'Karachi', area: 'Gulshan-e-Iqbal', areaUr: 'گلشن اقبال', lat: 24.918, lng: 67.097 },
-  { city: 'Karachi', area: 'Gulistan-e-Johar', areaUr: 'گلستان جوہر', lat: 24.9204, lng: 67.1344 },
-  { city: 'Karachi', area: 'North Nazimabad', areaUr: 'نارتھ ناظم آباد', lat: 24.9372, lng: 67.0423 },
-  { city: 'Karachi', area: 'Korangi', areaUr: 'کورنگی', lat: 24.8355, lng: 67.1319 },
-  { city: 'Karachi', area: 'PECHS', areaUr: 'پی ای سی ایچ ایس', lat: 24.8719, lng: 67.0593 },
-  { city: 'Karachi', area: 'Clifton', areaUr: 'کلفٹن', lat: 24.8138, lng: 67.03 },
-  { city: 'Karachi', area: 'DHA Karachi', areaUr: 'ڈی ایچ اے کراچی', lat: 24.8048, lng: 67.0643 },
-  { city: 'Karachi', area: 'Saddar', areaUr: 'صدر', lat: 24.8607, lng: 67.0291 },
-  { city: 'Karachi', area: 'Malir', areaUr: 'ملیر', lat: 24.8937, lng: 67.1965 },
-  { city: 'Karachi', area: 'Orangi Town', areaUr: 'اورنگی ٹاؤن', lat: 24.9462, lng: 66.9896 },
-  { city: 'Karachi', area: 'Lyari', areaUr: 'لیاری', lat: 24.8716, lng: 66.9999 },
-  // Lahore
-  { city: 'Lahore', area: 'Gulberg', areaUr: 'گلبرگ', lat: 31.5112, lng: 74.3514 },
-  { city: 'Lahore', area: 'DHA Lahore', areaUr: 'ڈی ایچ اے لاہور', lat: 31.4724, lng: 74.4071 },
-  { city: 'Lahore', area: 'Model Town', areaUr: 'ماڈل ٹاؤن', lat: 31.4839, lng: 74.3257 },
-  { city: 'Lahore', area: 'Johar Town', areaUr: 'جوہر ٹاؤن', lat: 31.4697, lng: 74.2728 },
-  { city: 'Lahore', area: 'Bahria Town', areaUr: 'بحریہ ٹاؤن', lat: 31.3676, lng: 74.1806 },
-  { city: 'Lahore', area: 'Wapda Town', areaUr: 'واپڈا ٹاؤن', lat: 31.4316, lng: 74.2647 },
-  { city: 'Lahore', area: 'Shahdara', areaUr: 'شاہدرہ', lat: 31.622, lng: 74.2896 },
-  { city: 'Lahore', area: 'Samanabad', areaUr: 'سمن آباد', lat: 31.5396, lng: 74.3033 },
-  { city: 'Lahore', area: 'Iqbal Town', areaUr: 'علامہ اقبال ٹاؤن', lat: 31.5126, lng: 74.2845 },
+const CUSTOM_SKILL_OFFENSIVE = [
+  'harami',
+  'kamina',
+  'kutta',
+  'bharwa',
+  'idiot',
+  'stupid',
+  'bitch',
+  'bastard',
+  'fuck',
+  'shit',
+  'scam',
+  'fraud',
+  'porn',
+  'drugs',
+  'weapon',
+  'gun',
+  'حرامی',
+  'بدمعاش',
+  'بدتمیز',
+  'کمینہ',
 ];
 
-export const CITIES: Array<'Karachi' | 'Lahore'> = ['Karachi', 'Lahore'];
+const CUSTOM_SKILL_PHONE_REGEX = /(?:\+92|0092|92|0)?[\s\-./]*3\d{2}[\s\-./]*\d{3}[\s\-./]*\d{4}|\b\d{7,15}\b/g;
+const CUSTOM_SKILL_URL_REGEX = /(?:https?:\/\/|www\.|wa\.me\/|t\.me\/)[^\s]+|\b[a-z0-9\-]+\.(?:com|pk|net|org|io|app)\b/gi;
 
-export function normalizeCity(raw: string): 'Karachi' | 'Lahore' {
-  const lower = raw.trim().toLowerCase();
-  if (lower.includes('lahore') || lower.includes('لاہور') || lower.includes('lhr')) {
-    return 'Lahore';
+export function normalizeCustomSkillKey(text: string): string {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+}
+
+export function sanitizeCustomSkillInput(
+  raw: string,
+  existingSkills: SkillId[] = [],
+  existingCustomSkills: CustomSkillEntry[] = []
+): { ok: true; text: string; normalizedKey: string; id: string } | { ok: false; reasonUr: string; reasonEn: string } {
+  const cleaned = (raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(CUSTOM_SKILL_URL_REGEX, ' ')
+    .replace(CUSTOM_SKILL_PHONE_REGEX, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/[!?~@#$%^*=+|<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+    .trim();
+
+  if (cleaned.length < 2) {
+    return {
+      ok: false,
+      reasonUr: 'براہ کرم کم از کم 2 حروف کا ہنر لکھیں یا بولیں۔',
+      reasonEn: 'Please enter a valid skill name (2 to 40 characters).',
+    };
   }
-  return 'Karachi';
+
+  const lower = cleaned.toLowerCase();
+  if (CUSTOM_SKILL_OFFENSIVE.some((kw) => lower.includes(kw))) {
+    return {
+      ok: false,
+      reasonUr: 'براہ کرم مناسب اور پیشہ ورانہ ہنر کا نام لکھیں۔',
+      reasonEn: 'Please enter an appropriate skill name.',
+    };
+  }
+
+  const normalizedKey = normalizeCustomSkillKey(cleaned);
+  if (!normalizedKey) {
+    return {
+      ok: false,
+      reasonUr: 'براہ کرم درست الفاظ میں ہنر لکھیں۔',
+      reasonEn: 'Please use valid letters for the skill name.',
+    };
+  }
+
+  // Reject duplicates across selected custom skills (case-insensitive & Urdu/English)
+  if (
+    existingCustomSkills.some(
+      (cs) => cs.normalizedKey === normalizedKey || cs.text.toLowerCase() === lower
+    )
+  ) {
+    return {
+      ok: false,
+      reasonUr: 'یہ ہنر پہلے سے شامل ہے۔',
+      reasonEn: 'This skill is already added.',
+    };
+  }
+
+  // Reject exact duplicates with already-selected taxonomy skills (both Urdu & English)
+  for (const sid of existingSkills) {
+    const meta = getSkillMeta(sid);
+    const def = SKILL_TAXONOMY.find((s) => s.id === sid);
+    const names = [
+      meta.id,
+      meta.en.toLowerCase(),
+      meta.ur,
+      meta.labelRoman.toLowerCase(),
+      ...(def?.synonyms.map((s) => s.toLowerCase()) || []),
+    ];
+    if (names.some((n) => n === lower || n === cleaned)) {
+      return {
+        ok: false,
+        reasonUr: `یہ ہنر (${meta.ur}) پہلے سے منتخب ہے۔`,
+        reasonEn: `${meta.en} is already selected above.`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    text: cleaned,
+    normalizedKey,
+    id: `custom_${normalizedKey}`,
+  };
 }
 
-export function normalizeArea(rawArea: string, city?: string): AreaLocation {
-  const cleaned = rawArea.trim().toLowerCase();
-  const exact = PAKISTAN_AREAS.find(
-    (a) =>
-      a.area.toLowerCase() === cleaned ||
-      a.areaUr === rawArea.trim() ||
-      a.area.toLowerCase().includes(cleaned) ||
-      cleaned.includes(a.area.toLowerCase())
-  );
-  if (exact) return exact;
-  const targetCity = city ? normalizeCity(city) : 'Karachi';
-  return PAKISTAN_AREAS.find((a) => a.city === targetCity) || PAKISTAN_AREAS[0];
+/**
+ * Deterministic fallback mapping for common Pakistani trades not in the core 8 chips
+ * (server endpoint /api/skills/normalize enriches this with Gemini when available).
+ */
+export function heuristicMapCustomSkill(text: string): SkillId | undefined {
+  const lower = (text || '').toLowerCase();
+  if (/solar|سولر|ups|inverter|ac\b|اے سی|fridge|فرج|motor|موٹر|wire|وائر/.test(lower)) return 'electrician';
+  if (/marble|ماربل|granite|گرینائٹ|floor|فرش|ceramic|سیرامک|chip/.test(lower)) return 'tile_fixer';
+  if (/plaster|پلستر|cement|سیمنٹ|stone|پتھر|wall|دیوار|waterproof|واٹر پروف|roof/.test(lower)) return 'mason';
+  if (/ceiling|سیلنگ|false ceiling|pop|gypsum|جپسم|polish|پالش|varnish|wallpaper/.test(lower)) return 'painter';
+  if (/steel|اسٹیل|iron|لوہا|grill|گرل|gate|گیٹ|shutter|sariya|سریا|aluminium|ایلومینیم|glass/.test(lower)) return 'welder';
+  if (/pipe|پائپ|boring|بورنگ|tank|ٹینکی|sanitary|سینٹری|gutter|گٹر/.test(lower)) return 'plumber';
+  if (/wood|لکڑی|door|دروازہ|cabinet|کیبنٹ|kitchen|کچن|furniture|فرنیچر|shuttering|شٹرنگ/.test(lower)) return 'carpenter';
+  if (/clean|صفائی|shift|شفٹنگ|dig|کھدائی|garden|مالی|watchman|چوکیدار|guard|driver/.test(lower)) return 'helper';
+  return normalizeSkill(text) || undefined;
 }
 
-export function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
-  const R = 6371;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const sinDLat = Math.sin(dLat / 2);
-  const sinDLng = Math.sin(dLng / 2);
-  const h = sinDLat * sinDLat + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinDLng * sinDLng;
-  const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-  return Math.round(R * c * 10) / 10;
+export function fuzzyCustomSkillSimilarity(a: string, b: string): number {
+  const na = normalizeCustomSkillKey(a).replace(/_/g, ' ');
+  const nb = normalizeCustomSkillKey(b).replace(/_/g, ' ');
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) return 0.85;
+  const tokA = new Set(na.split(' ').filter((t) => t.length >= 2));
+  const tokB = new Set(nb.split(' ').filter((t) => t.length >= 2));
+  if (tokA.size === 0 || tokB.size === 0) return 0;
+  let overlap = 0;
+  for (const t of tokA) {
+    if (tokB.has(t)) overlap += 1;
+  }
+  return overlap / Math.max(tokA.size, tokB.size);
 }
 
-export function estimateDistanceKm(areaA: string, cityA: string, areaB: string, cityB: string): number {
-  const locA = normalizeArea(areaA, cityA);
-  const locB = normalizeArea(areaB, cityB);
-  if (locA.area === locB.area && locA.city === locB.city) return 1.0;
-  return haversineKm(locA, locB);
+export function formatCombinedSkillLabels(
+  skills: SkillId[] | undefined,
+  customSkills: CustomSkillEntry[] | undefined,
+  language: AppLanguage,
+  maxItems = 4
+): string {
+  const baseLabels = (skills || []).map((s) => getSkillLabel(s, language));
+  const customLabels = (customSkills || []).map((c) => c.text);
+  return [...baseLabels, ...customLabels].slice(0, maxItems).join(' · ');
 }
 
 export function normalizePakistanPhone(raw: string): string | null {

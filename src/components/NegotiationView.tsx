@@ -19,7 +19,8 @@ import {
   updateOfferStatus,
 } from '../lib/firestoreData.ts';
 import { speakText } from '../lib/voice.ts';
-import { getSkillLabel } from '../../shared/taxonomy.ts';
+import { formatCombinedSkillLabels, getLocalizedCityName } from '../../shared/taxonomy.ts';
+import { t } from '../../shared/i18n.ts';
 import type {
   AppLanguage,
   DealDoc,
@@ -373,9 +374,11 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[#292D3A]/65">{language === 'ur' ? 'علاقہ' : 'Location'}</div>
+            <div className="text-[#292D3A]/65">{t('cityLabel', language)}</div>
             <div className="font-medium text-[#292D3A]">
-              {offer.area}, {offer.city}
+              {offer.address || offer.localityHint
+                ? `${offer.address || offer.localityHint}, ${getLocalizedCityName(offer.city, language, offer.province)}`
+                : getLocalizedCityName(offer.city, language, offer.province)}
             </div>
           </div>
           <div>
@@ -407,7 +410,8 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
         <div className="flex items-center justify-between gap-3">
           <StatusChip status="no_deal" language={language} />
           <span className="type-caption text-[#292D3A]/65 tabular-nums">
-            {offer.area}, {offer.city}
+            {offer.localityHint ? `${offer.localityHint}, ` : ''}
+            {getLocalizedCityName(offer.city, language, offer.province)}
           </span>
         </div>
 
@@ -457,6 +461,7 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
     .slice(-2);
 
   const otherPartyName = role === 'contractor' ? offer.workerName : offer.contractorName;
+  const offerCityLabel = getLocalizedCityName(offer.city, language, offer.province);
 
   return (
     <div className="bg-[#292D3A] text-white rounded-[28px] p-5 sm:p-6 space-y-6 shadow-sheet animate-card-in">
@@ -467,7 +472,9 @@ export const NegotiationView: React.FC<NegotiationViewProps> = ({
           <div className="min-w-0">
             <h3 className="type-heading text-white truncate">{otherPartyName}</h3>
             <div className="type-caption text-white/65 truncate">
-              {getSkillLabel(offer.skill, language)} · {offer.area}
+              {formatCombinedSkillLabels([offer.skill], offer.customSkills, language)} ·{' '}
+              {offer.localityHint ? `${offer.localityHint}, ` : ''}
+              {offerCityLabel}
             </div>
           </div>
         </div>

@@ -18,15 +18,24 @@
     },
     "WorkerProfile": {
       "title": "WorkerProfile",
-      "description": "Owner-private worker profile containing private minimum daily wage and skills.",
+      "description": "Owner-private worker profile containing private minimum daily wage, full address, coordinates, skills, and willingness to travel.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "skills": { "type": "array" },
+        "customSkills": { "type": "array" },
         "experienceYears": { "type": "number" },
-        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "customCity": { "type": "object" },
+        "willingToWorkIn": { "type": "object" },
+        "address": { "type": "string", "maxLength": 250 },
+        "addressParts": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
+        "showLocalityHint": { "type": "boolean" },
+        "coords": { "type": "object" },
         "wageMin": { "type": "number" },
         "wageMax": { "type": "number" },
         "availability": { "type": "array" },
@@ -42,19 +51,24 @@
         "introTranscript": { "type": "string", "maxLength": 500 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "displayName", "skills", "experienceYears", "area", "city", "wageMin", "wageMax", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
+      "required": ["uid", "displayName", "skills", "experienceYears", "city", "wageMin", "wageMax", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
     },
     "WorkerDirectoryEntry": {
       "title": "WorkerDirectoryEntry",
-      "description": "Public matching view of worker profile with NO private wageMin or phone number.",
+      "description": "Public matching view of worker profile with NO private wageMin, phone, full address, or exact coords.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "skills": { "type": "array" },
+        "customSkills": { "type": "array" },
         "experienceYears": { "type": "number" },
-        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "customCity": { "type": "object" },
+        "willingToWorkIn": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
         "availability": { "type": "array" },
         "bookedDates": { "type": "array" },
         "avgRating": { "type": "number" },
@@ -65,31 +79,55 @@
         "isAvailable": { "type": "boolean" },
         "flagged": { "type": "boolean" },
         "isDemo": { "type": "boolean" },
+        "lastDealId": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "displayName", "skills", "experienceYears", "area", "city", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
+      "required": ["uid", "displayName", "skills", "experienceYears", "city", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
     },
     "ContractorProfile": {
       "title": "ContractorProfile",
-      "description": "Contractor public profile without PII.",
+      "description": "Contractor public profile with full address hidden unless showFullAddress is explicitly true.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "businessName": { "type": "string", "maxLength": 120 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "customCity": { "type": "object" },
+        "customSkills": { "type": "array" },
+        "address": { "type": "string", "maxLength": 250 },
+        "addressParts": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
+        "showFullAddress": { "type": "boolean" },
         "avgRating": { "type": "number" },
         "ratingCount": { "type": "number" },
         "jobsPosted": { "type": "number" },
         "jobsCompleted": { "type": "number" },
         "flagged": { "type": "boolean" },
+        "lastDealId": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "businessName", "city", "avgRating", "ratingCount", "jobsPosted", "jobsCompleted", "flagged", "updatedAt"]
     },
+    "PrivateLocation": {
+      "title": "PrivateLocation",
+      "description": "Owner-private contractor address and rounded coordinates.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "address": { "type": "string", "maxLength": 250 },
+        "addressParts": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
+        "coords": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "address", "updatedAt"]
+    },
     "Job": {
       "title": "Job",
-      "description": "Daily-wage job or live marketplace listing published by a contractor.",
+      "description": "Daily-wage job or live marketplace listing published by a contractor. Full site address stays empty publicly unless showFullAddressPublic is true.",
       "type": "object",
       "properties": {
         "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -98,11 +136,18 @@
         "description": { "type": "string", "maxLength": 1000 },
         "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
         "skills": { "type": "array" },
+        "customSkills": { "type": "array" },
         "otherSkill": { "type": "string", "maxLength": 80 },
         "headcount": { "type": "number" },
         "filledCount": { "type": "number" },
-        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "customCity": { "type": "object" },
+        "address": { "type": "string", "maxLength": 250 },
+        "addressParts": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
+        "showFullAddressPublic": { "type": "boolean" },
         "landmark": { "type": "string", "maxLength": 140 },
         "date": { "type": "string", "maxLength": 20 },
         "startDate": { "type": "string", "maxLength": 20 },
@@ -134,7 +179,22 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["contractorId", "contractorName", "skill", "headcount", "filledCount", "area", "city", "date", "startTime", "durationDays", "offeredWage", "notes", "invitedWorkerIds", "status", "createdAt", "updatedAt"]
+      "required": ["contractorId", "contractorName", "skill", "headcount", "filledCount", "city", "date", "startTime", "durationDays", "offeredWage", "notes", "invitedWorkerIds", "status", "createdAt", "updatedAt"]
+    },
+    "JobPrivateLocation": {
+      "title": "JobPrivateLocation",
+      "description": "Protected job site address and rounded coordinates, readable only by contractor, invited workers, or when showFullAddressPublic is true.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "address": { "type": "string", "maxLength": 250 },
+        "addressParts": { "type": "object" },
+        "localityHint": { "type": "string", "maxLength": 80 },
+        "coords": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "contractorId", "address", "updatedAt"]
     },
     "JobImage": {
       "title": "JobImage",
@@ -150,6 +210,21 @@
       },
       "required": ["jobId", "contractorId", "index", "dataUrl", "mimeType", "createdAt"]
     },
+    "CustomSkillCatalog": {
+      "title": "CustomSkillCatalog",
+      "description": "Normalized custom trade skill catalog deduplicated across Pakistan with usage count and mapped taxonomy skill.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "normalizedKey": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "mappedSkillId": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "text", "normalizedKey", "usageCount", "createdAt", "updatedAt"]
+    },
     "Application": {
       "title": "Application",
       "description": "Worker expression of interest for an open marketplace job listing (1 per worker per job).",
@@ -160,8 +235,10 @@
         "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "workerSkills": { "type": "array" },
-        "workerArea": { "type": "string", "maxLength": 100 },
-        "workerCity": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "workerCustomSkills": { "type": "array" },
+        "workerCity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workerProvince": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "workerLocalityHint": { "type": "string", "maxLength": 80 },
         "workerRating": { "type": "number" },
         "workerJobsCompleted": { "type": "number" },
         "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -176,7 +253,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["jobId", "jobTitle", "workerId", "workerName", "workerSkills", "workerArea", "workerCity", "workerRating", "workerJobsCompleted", "contractorId", "contractorName", "message", "status", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "createdAt", "updatedAt"]
+      "required": ["jobId", "jobTitle", "workerId", "workerName", "workerSkills", "workerCity", "workerRating", "workerJobsCompleted", "contractorId", "contractorName", "message", "status", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "createdAt", "updatedAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -236,7 +313,7 @@
     },
     "Report": {
       "title": "Report",
-      "description": "Safety report filed against a listing, user, or conversation for Trust Agent & admin review.",
+      "description": "Safety report filed against a listing, user, or conversation.",
       "type": "object",
       "properties": {
         "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -251,7 +328,7 @@
     },
     "Offer": {
       "title": "Offer",
-      "description": "Job invitation sent from a contractor to a matched worker.",
+      "description": "Job invitation sent from a contractor to a matched worker, revealing job site address to the invited worker.",
       "type": "object",
       "properties": {
         "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -260,8 +337,11 @@
         "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
-        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "customSkills": { "type": "array" },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "address": { "type": "string", "maxLength": 250 },
+        "localityHint": { "type": "string", "maxLength": 80 },
         "date": { "type": "string", "maxLength": 20 },
         "startTime": { "type": "string", "maxLength": 20 },
         "durationDays": { "type": "number" },
@@ -275,7 +355,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["jobId", "workerId", "workerName", "contractorId", "contractorName", "skill", "area", "city", "date", "startTime", "durationDays", "offeredWage", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "status", "createdAt", "updatedAt"]
+      "required": ["jobId", "workerId", "workerName", "contractorId", "contractorName", "skill", "city", "date", "startTime", "durationDays", "offeredWage", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "status", "createdAt", "updatedAt"]
     },
     "Deal": {
       "title": "Deal",
@@ -289,8 +369,11 @@
         "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
-        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "customSkills": { "type": "array" },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "province": { "type": "string", "enum": ["punjab", "sindh", "kp", "balochistan", "ict", "ajk", "gb"] },
+        "address": { "type": "string", "maxLength": 250 },
+        "localityHint": { "type": "string", "maxLength": 80 },
         "date": { "type": "string", "maxLength": 20 },
         "startTime": { "type": "string", "maxLength": 20 },
         "durationDays": { "type": "number" },
@@ -300,7 +383,7 @@
         "lockedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["jobId", "offerId", "workerId", "workerName", "contractorId", "contractorName", "skill", "area", "city", "date", "startTime", "durationDays", "finalWage", "terms", "status", "lockedAt", "updatedAt"]
+      "required": ["jobId", "offerId", "workerId", "workerName", "contractorId", "contractorName", "skill", "city", "date", "startTime", "durationDays", "finalWage", "terms", "status", "lockedAt", "updatedAt"]
     },
     "Negotiation": {
       "title": "Negotiation",
@@ -414,23 +497,35 @@
     },
     "/workerProfiles/{uid}": {
       "schema": { "$ref": "#/entities/WorkerProfile" },
-      "description": "Owner-private worker profiles including private minimum wage."
+      "description": "Owner-private worker profiles including private minimum wage, full address, and rounded coordinates."
     },
     "/workerDirectory/{uid}": {
       "schema": { "$ref": "#/entities/WorkerDirectoryEntry" },
-      "description": "Public-safe worker cards used for matching without private wageMin or phone."
+      "description": "Public-safe worker cards used for matching without private wageMin, phone, full address, or coords."
     },
     "/contractorProfiles/{uid}": {
       "schema": { "$ref": "#/entities/ContractorProfile" },
-      "description": "Contractor public business and reliability profiles."
+      "description": "Contractor public business and reliability profiles (address empty unless showFullAddress is true)."
+    },
+    "/contractorProfiles/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateLocation" },
+      "description": "Contractor private full address and rounded coordinates readable only by owner."
     },
     "/jobs/{jobId}": {
       "schema": { "$ref": "#/entities/Job" },
-      "description": "Contractor job postings and live marketplace listings."
+      "description": "Contractor job postings and live marketplace listings across Pakistan."
+    },
+    "/jobs/{jobId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/JobPrivateLocation" },
+      "description": "Protected job site address and coordinates readable only by contractor, invited workers, or when public address is enabled."
     },
     "/jobs/{jobId}/images/{imageId}": {
       "schema": { "$ref": "#/entities/JobImage" },
       "description": "Compressed project site photos (up to 4 per listing, lazy loaded)."
+    },
+    "/customSkills/{skillKey}": {
+      "schema": { "$ref": "#/entities/CustomSkillCatalog" },
+      "description": "Shared deduplicated catalog of user-defined custom trade skills across Pakistan."
     },
     "/applications/{applicationId}": {
       "schema": { "$ref": "#/entities/Application" },
@@ -450,7 +545,7 @@
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },
-      "description": "User safety reports routed to Trust Agent and admin review."
+      "description": "User safety reports routed to Trust Agent review."
     },
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },

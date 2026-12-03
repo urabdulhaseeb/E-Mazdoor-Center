@@ -97,7 +97,11 @@ const AppRouter: React.FC = () => {
       <header className="sticky top-0 z-30 h-14 bg-[#D7E8FA]/95 backdrop-blur-sm px-5">
         <div className="max-w-4xl h-full mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Soundbars mode="idle" tone="ocean" size="sm" />
+            <img
+              src="/app-icon.png"
+              alt={t('appName', language)}
+              className="w-8 h-8 object-contain shrink-0"
+            />
             <span className="type-heading text-[#292D3A] truncate whitespace-nowrap">
               {t('appName', language)}
             </span>

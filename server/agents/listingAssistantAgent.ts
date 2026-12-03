@@ -1,11 +1,23 @@
 import { Type } from '@google/genai';
 import { getGeminiClient, TEXT_MODEL, withRetry } from '../geminiClient.ts';
-import { normalizeArea, normalizeSkill, SKILLS, type SkillId } from '../../shared/taxonomy.ts';
-import type { DurationUnit, JobExtras, JobUrgency, WageType } from '../../shared/types.ts';
+import {
+  getLocalizedCityName,
+  heuristicMapCustomSkill,
+  normalizeCityValue,
+  normalizeSkill,
+  resolveCityFromTextOrSpeech,
+  sanitizeCustomSkillInput,
+  SKILLS,
+  type ProvinceId,
+  type SkillId,
+} from '../../shared/taxonomy.ts';
+import type { CustomCityInfo, CustomSkillEntry, DurationUnit, JobExtras, JobUrgency, WageType } from '../../shared/types.ts';
 import {
   computeDurationDays,
   computeMarketWageRange,
+  extractLocalityHintFromAddress,
   isWithin48Hours,
+  sanitizeAddressText,
   sanitizeAndMaskText,
   stripHtml,
 } from '../../shared/marketplace.ts';
@@ -14,14 +26,19 @@ import { addAgentLog } from '../store.ts';
 export interface ListingDraftPayload {
   title?: string;
   skills?: SkillId[];
+  customSkills?: CustomSkillEntry[];
   otherSkill?: string;
   headcount?: number;
   durationValue?: number;
   durationUnit?: DurationUnit;
   startDate?: string;
   startTime?: string;
-  area?: string;
-  city?: 'Karachi' | 'Lahore';
+  city?: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  address?: string;
+  localityHint?: string;
   landmark?: string;
   wageType?: WageType;
   wageMin?: number;
@@ -34,7 +51,8 @@ export interface ListingDraftPayload {
 export interface ListingVoiceFillInput {
   transcript: string;
   currentDraft: ListingDraftPayload;
-  contractorCity: 'Karachi' | 'Lahore';
+  contractorCity: string;
+  contractorProvince?: ProvinceId;
   language: 'ur' | 'en';
   actorUid: string;
 }
@@ -76,7 +94,12 @@ function isoDateOffset(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function fallbackExtractListing(transcript: string, current: ListingDraftPayload, contractorCity: 'Karachi' | 'Lahore'): ListingDraftPayload {
+function fallbackExtractListing(
+  transcript: string,
+  current: ListingDraftPayload,
+  contractorCity: string,
+  contractorProvince?: ProvinceId
+): ListingDraftPayload {
   const lower = transcript.toLowerCase();
   const next: ListingDraftPayload = { ...current };
 
@@ -94,14 +117,18 @@ function fallbackExtractListing(transcript: string, current: ListingDraftPayload
   if (primarySkill) detectedSkills.add(primarySkill);
   if (detectedSkills.size > 0) next.skills = Array.from(detectedSkills);
 
-  if (lower.includes('lahore') || lower.includes('لاہور')) next.city = 'Lahore';
-  else if (lower.includes('karachi') || lower.includes('کراچی')) next.city = 'Karachi';
-  else if (!next.city) next.city = contractorCity;
-
-  const areaHit = normalizeArea(transcript, next.city || contractorCity);
-  if (areaHit) {
-    next.area = areaHit.area;
-    next.city = areaHit.city;
+  const cityMatch = resolveCityFromTextOrSpeech(transcript);
+  if (cityMatch.city) {
+    next.city = cityMatch.city.en;
+    next.cityId = cityMatch.city.id;
+    next.province = cityMatch.city.province;
+    next.customCity = null;
+  } else if (!next.city) {
+    const norm = normalizeCityValue(contractorCity, contractorProvince);
+    next.city = norm.city;
+    next.cityId = norm.cityId;
+    next.province = norm.province;
+    next.customCity = norm.customCity || null;
   }
 
   if (lower.includes('aaj') || lower.includes('today') || lower.includes('آج')) next.startDate = isoDateOffset(0);
@@ -147,7 +174,7 @@ function fallbackExtractListing(transcript: string, current: ListingDraftPayload
   }
   if (!next.title && next.skills?.length) {
     const firstMeta = SKILLS.find((s) => s.id === next.skills![0]);
-    next.title = `${next.headcount || 1} ${firstMeta?.labelEn || 'Worker'} needed in ${next.area || next.city || contractorCity}`;
+    next.title = `${next.headcount || 1} ${firstMeta?.labelEn || 'Worker'} needed in ${next.city || contractorCity}`;
   }
   return next;
 }
@@ -158,15 +185,17 @@ export async function runListingVoiceFill(input: ListingVoiceFillInput): Promise
   const tomorrow = isoDateOffset(1);
   const dayAfter = isoDateOffset(2);
 
-  let merged = fallbackExtractListing(cleanTranscript, input.currentDraft, input.contractorCity);
+  let merged = fallbackExtractListing(cleanTranscript, input.currentDraft, input.contractorCity, input.contractorProvince);
 
   try {
     const ai = getGeminiClient();
-    const prompt = `You are the Listing Assistant for E Mazdoor Center (Pakistan daily-wage marketplace).
+    const prompt = `You are the Listing Assistant for E Mazdoor Center across all of Pakistan.
 Extract structured job listing fields from the contractor's Urdu, Roman Urdu, or English voice description.
 Today=${today}, Kal/Tomorrow=${tomorrow}, Parson=${dayAfter}. Default city=${input.contractorCity}.
-Allowed skills: mason, painter, electrician, helper, plumber, carpenter, welder, tile_fixer.
-Allowed cities: Karachi, Lahore.
+Allowed core skills: mason, painter, electrician, helper, plumber, carpenter, welder, tile_fixer.
+If another trade is mentioned (e.g. solar fitter, gypsum ceiling), put it in otherSkill (<=40 chars).
+Cities supported: ANY city across Pakistan (e.g., Karachi, Lahore, Islamabad, Rawalpindi, Faisalabad, Multan, Peshawar, Quetta, Hyderabad, Sialkot, Muzaffarabad, Gilgit, etc.).
+Put any street, block, chowk, or landmark address into "address" (do NOT invent details).
 Allowed durationUnit: one_day, day, week, month.
 Allowed wageType: daily, hourly, fixed.
 Allowed urgency: standard, urgent (only urgent if needed within 48h).
@@ -193,8 +222,9 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
               durationUnit: { type: Type.STRING },
               startDate: { type: Type.STRING },
               startTime: { type: Type.STRING },
-              area: { type: Type.STRING },
               city: { type: Type.STRING },
+              province: { type: Type.STRING },
+              address: { type: Type.STRING },
               landmark: { type: Type.STRING },
               wageType: { type: Type.STRING },
               wageMin: { type: Type.NUMBER },
@@ -216,7 +246,7 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
     if (typeof parsed.title === 'string' && parsed.title.trim()) {
-      merged.title = sanitizeAndMaskText(parsed.title, true).cleaned.slice(0, 120);
+      merged.title = sanitizeAndMaskText(parsed.title, true, { preserveAddressNumbers: true }).cleaned.slice(0, 120);
     }
     if (Array.isArray(parsed.skills) && parsed.skills.length > 0) {
       const validSkills = parsed.skills
@@ -225,7 +255,18 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
       if (validSkills.length > 0) merged.skills = Array.from(new Set(validSkills));
     }
     if (typeof parsed.otherSkill === 'string' && parsed.otherSkill.trim()) {
-      merged.otherSkill = stripHtml(parsed.otherSkill).slice(0, 80);
+      const check = sanitizeCustomSkillInput(parsed.otherSkill, merged.skills || [], merged.customSkills || []);
+      if (check.ok) {
+        merged.otherSkill = check.text;
+        const entry: CustomSkillEntry = {
+          id: check.id,
+          text: check.text,
+          normalizedKey: check.normalizedKey,
+          mappedSkillId: heuristicMapCustomSkill(check.text),
+          isCustom: true,
+        };
+        merged.customSkills = [...(merged.customSkills || []), entry].slice(0, 2);
+      }
     }
     if (typeof parsed.headcount === 'number' && parsed.headcount >= 1 && parsed.headcount <= 50) {
       merged.headcount = Math.round(parsed.headcount);
@@ -242,16 +283,37 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
     if (typeof parsed.startTime === 'string' && parsed.startTime.trim()) {
       merged.startTime = parsed.startTime.trim().slice(0, 10);
     }
-    if (parsed.city === 'Karachi' || parsed.city === 'Lahore') {
-      merged.city = parsed.city;
+    if (typeof parsed.city === 'string' && parsed.city.trim()) {
+      const resolved = resolveCityFromTextOrSpeech(parsed.city);
+      if (resolved.city) {
+        merged.city = resolved.city.en;
+        merged.cityId = resolved.city.id;
+        merged.province = resolved.city.province;
+        merged.customCity = null;
+      } else {
+        const norm = normalizeCityValue(
+          parsed.city,
+          typeof parsed.province === 'string' ? parsed.province : input.contractorProvince
+        );
+        merged.city = norm.city;
+        merged.cityId = norm.cityId;
+        merged.province = norm.province;
+        merged.customCity = norm.customCity || null;
+      }
     }
-    if (typeof parsed.area === 'string' && parsed.area.trim()) {
-      const norm = normalizeArea(parsed.area, merged.city || input.contractorCity);
-      merged.area = norm ? norm.area : stripHtml(parsed.area).slice(0, 80);
-      if (norm) merged.city = norm.city;
+    if (typeof parsed.address === 'string' && parsed.address.trim()) {
+      const cleanAddr = sanitizeAddressText(parsed.address);
+      if (cleanAddr) {
+        merged.address = cleanAddr;
+        merged.localityHint = extractLocalityHintFromAddress(cleanAddr);
+      }
     }
     if (typeof parsed.landmark === 'string' && parsed.landmark.trim()) {
       merged.landmark = stripHtml(parsed.landmark).slice(0, 120);
+      if (!merged.address) {
+        merged.address = merged.landmark;
+        merged.localityHint = extractLocalityHintFromAddress(merged.landmark);
+      }
     }
     if (typeof parsed.wageType === 'string' && ['daily', 'hourly', 'fixed'].includes(parsed.wageType)) {
       merged.wageType = parsed.wageType as WageType;
@@ -279,8 +341,10 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
     }
 
     const missingFields: string[] = [];
-    if (!merged.skills || merged.skills.length === 0) missingFields.push('skills');
-    if (!merged.area) missingFields.push('area');
+    if ((!merged.skills || merged.skills.length === 0) && (!merged.customSkills || merged.customSkills.length === 0)) {
+      missingFields.push('skills');
+    }
+    if (!merged.city) missingFields.push('city');
     if (!merged.wageMin) missingFields.push('wage');
     if (!merged.startDate) merged.startDate = tomorrow;
     if (!merged.headcount) merged.headcount = 1;
@@ -288,12 +352,12 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
       merged.durationUnit = 'day';
       merged.durationValue = merged.durationValue || 1;
     }
-    if (!merged.title && merged.skills?.length) {
-      const meta = SKILLS.find((s) => s.id === merged.skills![0]);
-      merged.title = `${merged.headcount} ${meta?.labelEn || 'Worker'} — ${merged.area || merged.city || input.contractorCity}`;
+    if (!merged.title && (merged.skills?.length || merged.customSkills?.length)) {
+      const meta = merged.skills?.[0] ? SKILLS.find((s) => s.id === merged.skills![0]) : undefined;
+      const skillTitle = merged.customSkills?.[0]?.text || meta?.labelEn || 'Worker';
+      merged.title = `${merged.headcount} ${skillTitle} — ${merged.city || input.contractorCity}`;
     }
 
-    // Auto-demote urgent if startDate > 48h
     if (merged.urgency === 'urgent' && merged.startDate && !isWithin48Hours(merged.startDate, merged.startTime)) {
       merged.urgency = 'standard';
     }
@@ -304,7 +368,7 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
         ? parsed.replyUr.trim()
         : readyForPreview
           ? 'بہت خوب! تمام تفصیلات بھر دی گئی ہیں، اب پیش نظارہ چیک کر کے شائع کریں۔'
-          : 'شکریہ! براہ کرم باقی تفصیلات (کام کی قسم، علاقہ یا اجرت) بتائیں۔';
+          : 'شکریہ! براہ کرم باقی تفصیلات (کام کی قسم، شہر یا اجرت) بتائیں۔';
     const replyEn =
       typeof parsed.replyEn === 'string' && parsed.replyEn.trim()
         ? parsed.replyEn.trim()
@@ -325,8 +389,8 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
   } catch (err) {
     console.error('Listing voice fill fallback:', err instanceof Error ? err.message : err);
     const missingFields: string[] = [];
-    if (!merged.skills?.length) missingFields.push('skills');
-    if (!merged.area) missingFields.push('area');
+    if (!merged.skills?.length && !merged.customSkills?.length) missingFields.push('skills');
+    if (!merged.city) missingFields.push('city');
     if (!merged.wageMin) missingFields.push('wage');
     if (!merged.startDate) merged.startDate = tomorrow;
     if (!merged.headcount) merged.headcount = 1;
@@ -339,7 +403,7 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
       agentName: 'JobIntakeAgent',
       action: 'listing_voice_fill_fallback',
       inputSummary: `Voice listing fallback: "${cleanTranscript.slice(0, 100)}"`,
-      outputSummary: `Extracted skills=${merged.skills?.join(',') || 'none'}, area=${merged.area || 'none'}`,
+      outputSummary: `Extracted skills=${merged.skills?.join(',') || 'none'}, city=${merged.city || 'none'}`,
       relatedId: input.actorUid,
       actorUid: input.actorUid,
     });
@@ -351,7 +415,7 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
       replyUr:
         missingFields.length === 0
           ? 'تفصیلات بھر دی گئی ہیں۔ اب پیش نظارہ دیکھ کر شائع کریں۔'
-          : 'کچھ تفصیلات باقی ہیں (علاقہ، مہارت یا اجرت)۔ بولیں یا نیچے منتخب کریں۔',
+          : 'کچھ تفصیلات باقی ہیں (شہر، مہارت یا اجرت)۔ بولیں یا نیچے منتخب کریں۔',
       replyEn:
         missingFields.length === 0
           ? 'Listing fields filled. Check preview and publish.'
@@ -362,12 +426,16 @@ Return updated fields ONLY when clearly stated or already in draft. Keep title s
 
 export async function runListingDraftCheck(input: ListingDraftCheckInput): Promise<ListingDraftCheckOutput> {
   const d = input.draft;
-  const skill: SkillId = d.skills?.[0] || 'helper';
-  const city = d.city === 'Lahore' ? 'Lahore' : 'Karachi';
+  const skill: SkillId = d.skills?.[0] || d.customSkills?.[0]?.mappedSkillId || 'helper';
+  const customSkillLabel = d.customSkills?.[0]?.text || d.otherSkill;
+  const normCity = normalizeCityValue(d.city, d.province);
+  const city = normCity.city;
+  const cityUr = getLocalizedCityName(city, 'ur', normCity.province);
+  const cityEn = getLocalizedCityName(city, 'en', normCity.province);
   const wageType: WageType = d.wageType || 'daily';
   const durationDays = computeDurationDays(d.durationValue || 1, d.durationUnit || 'day');
 
-  const market = computeMarketWageRange(skill, city, wageType, durationDays);
+  const market = computeMarketWageRange(skill, city, wageType, durationDays, customSkillLabel);
   const errorsUr: string[] = [];
   const errorsEn: string[] = [];
   const warningsUr: string[] = [];
@@ -390,19 +458,22 @@ export async function runListingDraftCheck(input: ListingDraftCheckInput): Promi
     errorsUr.push('تفصیل 1000 حروف سے کم ہونی چاہیے۔');
     errorsEn.push('Description must be 1000 characters or less.');
   }
+  if (d.address && d.address.length > 250) {
+    errorsUr.push('مکمل پتہ 250 حروف سے کم ہونا چاہیے۔');
+    errorsEn.push('Full address must be 250 characters or less.');
+  }
   if (d.urgency === 'urgent' && d.startDate && !isWithin48Hours(d.startDate, d.startTime)) {
     errorsUr.push('فوری اشتہار کے لیے کام 48 گھنٹوں کے اندر شروع ہونا ضروری ہے۔');
     errorsEn.push('Urgent listings must start within 48 hours.');
     suggestedFix = { ...(suggestedFix || {}), urgency: 'standard' };
   }
 
-  // Gentle market warning if pay is >25% below market minimum
   if (d.wageMax && d.wageMax < Math.round(market.min * 0.78)) {
     warningsUr.push(
-      `یہ اجرت ${city} کے مارکیٹ ریٹ (PKR ${market.min.toLocaleString()} – ${market.max.toLocaleString()}) سے کافی کم ہے — مزدور کم درخواست دے سکتے ہیں۔`
+      `یہ اجرت ${cityUr} کے مارکیٹ ریٹ (PKR ${market.min.toLocaleString()} – ${market.max.toLocaleString()}) سے کافی کم ہے — مزدور کم درخواست دے سکتے ہیں۔`
     );
     warningsEn.push(
-      `This pay is well below typical ${city} market rates (PKR ${market.min.toLocaleString()} – ${market.max.toLocaleString()}) — you may get fewer applicants.`
+      `This pay is well below typical ${cityEn} market rates (PKR ${market.min.toLocaleString()} – ${market.max.toLocaleString()}) — you may get fewer applicants.`
     );
     suggestedFix = { ...(suggestedFix || {}), wageMin: market.min, wageMax: market.max };
   } else if (d.wageMin && d.wageMin > Math.round(market.max * 2.2) && wageType !== 'fixed') {

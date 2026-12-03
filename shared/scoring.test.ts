@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { computeWorkerScore, type MatchableWorker, rankWorkersForJob } from './scoring.ts';
-import { buildSyntheticEmail, normalizePakistanPhone, normalizeSkill } from './taxonomy.ts';
+import {
+  buildSyntheticEmail,
+  normalizePakistanPhone,
+  normalizeSkill,
+  PAKISTAN_CITIES,
+  PROVINCES,
+  resolveCityFromTextOrSpeech,
+  sanitizeCustomSkillInput,
+} from './taxonomy.ts';
+import {
+  extractLocalityHintFromAddress,
+  sanitizeAddressText,
+  scoreListingForWorker,
+} from './marketplace.ts';
 import { parseUrduNumber, resolveRelativeDate } from '../server/geminiClient.ts';
+import type { JobDoc, WorkerProfileDoc } from './types.ts';
 
 const baseWorkers: MatchableWorker[] = [
   {
@@ -9,8 +23,9 @@ const baseWorkers: MatchableWorker[] = [
     displayName: 'Tariq Mason',
     skills: ['mason'],
     experienceYears: 8,
-    area: 'Gulshan-e-Iqbal',
     city: 'Karachi',
+    province: 'sindh',
+    localityHint: 'Gulshan-e-Iqbal',
     availability: ['daily'],
     bookedDates: [],
     avgRating: 4.8,
@@ -27,8 +42,9 @@ const baseWorkers: MatchableWorker[] = [
     displayName: 'Bilal New Mason',
     skills: ['mason'],
     experienceYears: 3,
-    area: 'Gulshan-e-Iqbal',
     city: 'Karachi',
+    province: 'sindh',
+    localityHint: 'Gulshan-e-Iqbal',
     availability: ['daily'],
     bookedDates: [],
     avgRating: 0,
@@ -45,8 +61,8 @@ const baseWorkers: MatchableWorker[] = [
     displayName: 'Flagged Mason',
     skills: ['mason'],
     experienceYears: 10,
-    area: 'Gulshan-e-Iqbal',
     city: 'Karachi',
+    province: 'sindh',
     availability: ['daily'],
     bookedDates: [],
     avgRating: 4.9,
@@ -62,8 +78,8 @@ const baseWorkers: MatchableWorker[] = [
     displayName: 'Booked Mason',
     skills: ['mason'],
     experienceYears: 10,
-    area: 'Gulshan-e-Iqbal',
     city: 'Karachi',
+    province: 'sindh',
     availability: ['daily'],
     bookedDates: ['2026-12-02'],
     avgRating: 4.9,
@@ -75,12 +91,31 @@ const baseWorkers: MatchableWorker[] = [
     flagged: false,
   },
   {
-    uid: 'w_far_karachi',
-    displayName: 'Malir Mason',
+    uid: 'w_willing_lahore',
+    displayName: 'Hassan Willing Traveler',
     skills: ['mason'],
     experienceYears: 6,
-    area: 'Malir',
-    city: 'Karachi',
+    city: 'Faisalabad',
+    province: 'punjab',
+    willingToWorkIn: { scope: 'cities', cities: ['Karachi'] },
+    availability: ['daily'],
+    bookedDates: [],
+    avgRating: 4.6,
+    ratingCount: 12,
+    jobsCompleted: 14,
+    completionRate: 94,
+    noShows: 0,
+    isAvailable: true,
+    flagged: false,
+  },
+  {
+    uid: 'w_same_province',
+    displayName: 'Sajid Hyderabad',
+    skills: ['mason'],
+    experienceYears: 5,
+    city: 'Hyderabad',
+    province: 'sindh',
+    willingToWorkIn: { scope: 'province', cities: [] },
     availability: ['daily'],
     bookedDates: [],
     avgRating: 4.5,
@@ -96,8 +131,8 @@ const baseWorkers: MatchableWorker[] = [
     displayName: 'Painter Only',
     skills: ['painter'],
     experienceYears: 9,
-    area: 'Gulshan-e-Iqbal',
     city: 'Karachi',
+    province: 'sindh',
     availability: ['daily'],
     bookedDates: [],
     avgRating: 5.0,
@@ -110,12 +145,12 @@ const baseWorkers: MatchableWorker[] = [
   },
 ];
 
-describe('Matching Agent Deterministic Scoring Engine', () => {
+describe('Matching Agent Nationwide Scoring Engine', () => {
   it('excludes flagged, booked-on-date, and wrong-skill workers', () => {
     const res = rankWorkersForJob(baseWorkers, {
       skill: 'mason',
-      area: 'Gulshan-e-Iqbal',
       city: 'Karachi',
+      province: 'sindh',
       date: '2026-12-02',
       headcount: 2,
       offeredWage: 3500,
@@ -127,14 +162,15 @@ describe('Matching Agent Deterministic Scoring Engine', () => {
     expect(ids).not.toContain('w_flagged');
     expect(ids).not.toContain('w_booked');
     expect(ids).not.toContain('w_wrong_skill');
-    expect(res.widenedArea).toBe(false);
+    expect(res.widenedCity).toBe(false);
+    expect(res.widenedProvince).toBe(false);
   });
 
   it('gives unrated new workers a fair neutral default rating & completion score', () => {
     const scored = computeWorkerScore(baseWorkers[1], {
       skill: 'mason',
-      area: 'Gulshan-e-Iqbal',
       city: 'Karachi',
+      province: 'sindh',
       date: '2026-12-02',
       headcount: 1,
       offeredWage: 3500,
@@ -144,24 +180,26 @@ describe('Matching Agent Deterministic Scoring Engine', () => {
     expect(scored.score).toBeGreaterThanOrEqual(75);
   });
 
-  it('widens search radius automatically when local workers are fewer than headcount', () => {
+  it('widens scope to willing-to-travel and province workers when local workers are fewer than headcount', () => {
     const res = rankWorkersForJob(baseWorkers, {
       skill: 'mason',
-      area: 'Gulshan-e-Iqbal',
       city: 'Karachi',
+      province: 'sindh',
       date: '2026-12-02',
-      headcount: 3, // Needs 3 masons, only 2 are within 8km
+      headcount: 4,
       offeredWage: 3500,
     });
-    expect(res.widenedArea).toBe(true);
-    expect(res.matches.map((m) => m.worker.uid)).toContain('w_far_karachi');
+    expect(res.widenedCity).toBe(true);
+    const ids = res.matches.map((m) => m.worker.uid);
+    expect(ids).toContain('w_willing_lahore');
+    expect(ids).toContain('w_same_province');
   });
 
   it('strips server-only _wageMidpoint from returned public worker cards', () => {
     const res = rankWorkersForJob(baseWorkers, {
       skill: 'mason',
-      area: 'Gulshan-e-Iqbal',
       city: 'Karachi',
+      province: 'sindh',
       date: '2026-12-02',
       headcount: 1,
       offeredWage: 3500,
@@ -172,8 +210,105 @@ describe('Matching Agent Deterministic Scoring Engine', () => {
   });
 });
 
-describe('Urdu Taxonomy, Numbers & Phone Normalization', () => {
-  it('normalizes Urdu and English skill variants', () => {
+describe('Pakistan-Wide Cities, WillingToWorkIn & Marketplace Listing Fit', () => {
+  it('covers all 7 provinces/regions and resolves English, Urdu, and Roman Urdu spellings', () => {
+    expect(PROVINCES.length).toBe(7);
+    expect(PAKISTAN_CITIES.length).toBeGreaterThanOrEqual(105);
+
+    expect(resolveCityFromTextOrSpeech('Mooltan')?.city?.id).toBe('multan');
+    expect(resolveCityFromTextOrSpeech('Pindi')?.city?.id).toBe('rawalpindi');
+    expect(resolveCityFromTextOrSpeech('ملتان')?.city?.id).toBe('multan');
+    expect(resolveCityFromTextOrSpeech('Peshawer')?.city?.id).toBe('peshawar');
+    expect(resolveCityFromTextOrSpeech('Skardu')?.city?.province).toBe('gb');
+    expect(resolveCityFromTextOrSpeech('Muzaffarabad')?.city?.province).toBe('ajk');
+  });
+
+  it('scores same city highest, followed by willingToWorkIn city / province / pakistan', () => {
+    const job: JobDoc = {
+      id: 'job_multan',
+      contractorId: 'c1',
+      contractorName: 'Contractor',
+      skill: 'electrician',
+      skills: ['electrician'],
+      headcount: 2,
+      filledCount: 0,
+      city: 'Multan',
+      cityId: 'multan',
+      province: 'punjab',
+      date: '2026-12-05',
+      startTime: '08:00',
+      durationDays: 1,
+      offeredWage: 3200,
+      wageMin: 3000,
+      wageMax: 3500,
+      notes: '',
+      invitedWorkerIds: [],
+      status: 'open',
+    };
+
+    const sameCityWorker: WorkerProfileDoc = {
+      uid: 'w1',
+      displayName: 'W1',
+      skills: ['electrician'],
+      experienceYears: 4,
+      city: 'Multan',
+      province: 'punjab',
+      wageMin: 2800,
+      wageMax: 3400,
+      availability: ['daily'],
+      avgRating: 4.5,
+      ratingCount: 5,
+      jobsCompleted: 5,
+      completionRate: 100,
+      noShows: 0,
+      isAvailable: true,
+      flagged: false,
+    };
+
+    const provinceWorker: WorkerProfileDoc = {
+      ...sameCityWorker,
+      uid: 'w2',
+      city: 'Lahore',
+      willingToWorkIn: { scope: 'province', cities: [] },
+    };
+
+    const pakistanWorker: WorkerProfileDoc = {
+      ...sameCityWorker,
+      uid: 'w3',
+      city: 'Karachi',
+      province: 'sindh',
+      willingToWorkIn: { scope: 'pakistan', cities: [] },
+    };
+
+    const s1 = scoreListingForWorker(job, sameCityWorker);
+    const s2 = scoreListingForWorker(job, provinceWorker);
+    const s3 = scoreListingForWorker(job, pakistanWorker);
+    expect(s1.score).toBeGreaterThan(s2.score);
+    expect(s2.score).toBeGreaterThan(s3.score);
+  });
+});
+
+describe('Custom Skills, Address Sanitization & Urdu Normalization', () => {
+  it('sanitizes, normalizes, and caps custom skills cleanly', () => {
+    const entry = sanitizeCustomSkillInput('  AC & Fridge Repair!! ');
+    expect(entry.ok).toBe(true);
+    if (entry.ok) {
+      expect(entry.text).toBe('AC & Fridge Repair');
+      expect(entry.normalizedKey).toBe('ac_fridge_repair');
+      expect(entry.id).toBe('custom_ac_fridge_repair');
+    }
+    const emptyRes = sanitizeCustomSkillInput('   ');
+    expect(emptyRes.ok).toBe(false);
+  });
+
+  it('sanitizes full address and extracts locality hints cleanly', () => {
+    const clean = sanitizeAddressText('  House 12, Street 4,\nModel Town,   Lahore  ');
+    expect(clean).toBe('House 12, Street 4, Model Town, Lahore');
+    const hint = extractLocalityHintFromAddress(clean);
+    expect(hint).toContain('Model Town');
+  });
+
+  it('normalizes Urdu and English core skill variants', () => {
     expect(normalizeSkill('rajmistri')).toBe('mason');
     expect(normalizeSkill('بجلی والا')).toBe('electrician');
     expect(normalizeSkill('rang-saaz')).toBe('painter');

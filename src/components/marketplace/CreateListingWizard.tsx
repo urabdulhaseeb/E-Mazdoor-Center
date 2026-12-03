@@ -15,15 +15,20 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  CITIES,
+  getLocalizedCityName,
   getSkillLabel,
-  PAKISTAN_AREAS,
-  SKILL_TAXONOMY,
+  normalizeCityValue,
+  type ProvinceId,
   type SkillId,
 } from '../../../shared/taxonomy.ts';
+import { t } from '../../../shared/i18n.ts';
 import type {
+  AddressParts,
   AppLanguage,
+  CustomCityInfo,
+  CustomSkillEntry,
   DurationUnit,
+  GeoCoords,
   JobDoc,
   JobExtras,
   JobUrgency,
@@ -32,6 +37,7 @@ import type {
 import {
   computeDurationDays,
   computeMarketWageRange,
+  extractLocalityHintFromAddress,
   isWithin48Hours,
   sanitizeAndMaskText,
 } from '../../../shared/marketplace.ts';
@@ -39,18 +45,24 @@ import { apiFetch } from '../../lib/api.ts';
 import {
   createNotification,
   listPublicWorkerDirectory,
+  loadJobPrivateLocation,
   notifyApplicantsAboutListingUpdate,
   saveMarketplaceListing,
 } from '../../lib/firestoreData.ts';
 import { compressListingPhoto, type CompressedImageResult } from '../../lib/imageCompress.ts';
 import { Soundbars, triggerHaptic } from '../ui/DesignSystem.tsx';
 import { VoiceInput, VoiceTextarea } from '../ui/VoiceField.tsx';
+import { CityPickerField } from '../ui/CityPicker.tsx';
+import { SkillPicker } from '../ui/SkillPicker.tsx';
+import { AddressField } from '../ui/AddressField.tsx';
 import { ListingCard } from './ListingCard.tsx';
 
 interface CreateListingWizardProps {
   contractorId: string;
   contractorName: string;
-  contractorCity: 'Karachi' | 'Lahore';
+  contractorCity: string;
+  contractorProvince?: ProvinceId;
+  contractorCustomCity?: CustomCityInfo | null;
   contractorRating: number;
   contractorJobsCompleted: number;
   activeOpenCount: number;
@@ -71,6 +83,8 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
   contractorId,
   contractorName,
   contractorCity,
+  contractorProvince,
+  contractorCustomCity,
   contractorRating,
   contractorJobsCompleted,
   activeOpenCount,
@@ -83,12 +97,31 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
   const source = editingJob || duplicateFrom || null;
   const isEditing = Boolean(editingJob);
 
+  const initialCityInfo = normalizeCityValue(
+    source?.city || contractorCity || 'Karachi',
+    source?.province || contractorProvince,
+    source?.customCity ?? contractorCustomCity
+  );
+
   const [step, setStep] = useState<number>(1); // 1..5 + 6 Preview
   const [title, setTitle] = useState(source?.title || '');
   const [skills, setSkills] = useState<SkillId[]>(
     source?.skills?.length ? source.skills : source?.skill ? [source.skill] : ['mason']
   );
-  const [otherSkill, setOtherSkill] = useState(source?.otherSkill || '');
+  const [customSkills, setCustomSkills] = useState<CustomSkillEntry[]>(() => {
+    if (source?.customSkills?.length) return source.customSkills.slice(0, 2);
+    if (source?.otherSkill?.trim()) {
+      return [
+        {
+          id: 'legacy_other',
+          text: source.otherSkill.trim(),
+          normalizedKey: source.otherSkill.trim().toLowerCase().replace(/\s+/g, '_'),
+          isCustom: true,
+        },
+      ];
+    }
+    return [];
+  });
   const [headcount, setHeadcount] = useState<number>(source?.headcount || 1);
 
   const [durationUnit, setDurationUnit] = useState<DurationUnit>(source?.durationUnit || 'day');
@@ -97,11 +130,18 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
     editingJob ? editingJob.startDate || editingJob.date : isoDateOffset(1)
   );
   const [startTime, setStartTime] = useState<string>(source?.startTime || '08:00');
-  const [city, setCity] = useState<'Karachi' | 'Lahore'>(source?.city || contractorCity);
-  const [area, setArea] = useState<string>(
-    source?.area ||
-      PAKISTAN_AREAS.find((a) => a.city === (source?.city || contractorCity))?.area ||
-      'Gulshan-e-Iqbal'
+  const [city, setCity] = useState<string>(initialCityInfo.city);
+  const [cityId, setCityId] = useState<string>(source?.cityId || initialCityInfo.cityId);
+  const [province, setProvince] = useState<ProvinceId>(source?.province || initialCityInfo.province);
+  const [customCity, setCustomCity] = useState<CustomCityInfo | null>(
+    source?.customCity ?? initialCityInfo.customCity ?? null
+  );
+  const [address, setAddress] = useState<string>(source?.address || '');
+  const [addressParts, setAddressParts] = useState<AddressParts | undefined>(source?.addressParts);
+  const [localityHint, setLocalityHint] = useState<string>(source?.localityHint || '');
+  const [coords, setCoords] = useState<GeoCoords | null>(null);
+  const [showFullAddressPublic, setShowFullAddressPublic] = useState<boolean>(
+    Boolean(source?.showFullAddressPublic)
   );
   const [landmark, setLandmark] = useState<string>(source?.landmark || '');
 
@@ -129,12 +169,27 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const primarySkill: SkillId = skills[0] || 'helper';
+  // Load private full address when editing/duplicating if not already in public job doc
+  useEffect(() => {
+    if (!source?.id || source.isDemo) return;
+    if (source.address) return;
+    void loadJobPrivateLocation(source.id).then((priv) => {
+      if (priv) {
+        if (priv.address) setAddress(priv.address);
+        if (priv.addressParts) setAddressParts(priv.addressParts);
+        if (priv.localityHint && !localityHint) setLocalityHint(priv.localityHint);
+        if (priv.coords) setCoords(priv.coords);
+      }
+    });
+  }, [source?.id]);
+
+  const primarySkill: SkillId = skills[0] || customSkills[0]?.mappedSkillId || 'helper';
+  const customSkillLabel = customSkills[0]?.text;
   const durationDays = computeDurationDays(durationValue, durationUnit);
 
   const localMarket = useMemo(
-    () => computeMarketWageRange(primarySkill, city, wageType, durationDays),
-    [primarySkill, city, wageType, durationDays]
+    () => computeMarketWageRange(primarySkill, city, wageType, durationDays, customSkillLabel),
+    [primarySkill, city, wageType, durationDays, customSkillLabel]
   );
 
   // Query Listing Assistant Agent for live market hint & validation when on Step 3 or 4
@@ -154,7 +209,9 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
           language,
           draft: {
             skills,
+            customSkills,
             city,
+            province,
             wageType,
             wageMin,
             wageMax,
@@ -171,16 +228,7 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         .catch(() => {});
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [step, skills, city, wageType, wageMin, wageMax, durationValue, durationUnit, startDate, startTime, urgency, headcount, language]);
-
-  const toggleSkill = (id: SkillId) => {
-    setSkills((prev) => {
-      if (prev.includes(id)) {
-        return prev.length > 1 ? prev.filter((s) => s !== id) : prev;
-      }
-      return [...prev, id].slice(0, 6);
-    });
-  };
+  }, [step, skills, customSkills, city, province, wageType, wageMin, wageMax, durationValue, durationUnit, startDate, startTime, urgency, headcount, language]);
 
   const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -210,14 +258,14 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         setError(language === 'ur' ? 'کام کا مختصر عنوان لکھیں۔' : 'Please enter a short job title.');
         return false;
       }
-      if (skills.length === 0) {
+      if (skills.length === 0 && customSkills.length === 0) {
         setError(language === 'ur' ? 'کم از کم ایک مہارت منتخب کریں۔' : 'Please select at least one skill.');
         return false;
       }
     }
     if (targetStep >= 3) {
-      if (!area.trim() || !startDate) {
-        setError(language === 'ur' ? 'علاقہ اور شروع ہونے کی تاریخ منتخب کریں۔' : 'Please select area and start date.');
+      if (!city.trim() || !startDate) {
+        setError(language === 'ur' ? 'شہر اور شروع ہونے کی تاریخ منتخب کریں۔' : 'Please select city and start date.');
         return false;
       }
     }
@@ -244,6 +292,10 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
     return true;
   };
 
+  const effectiveLocalityHint = (localityHint || extractLocalityHintFromAddress(address)).trim();
+  const cityLabel = getLocalizedCityName(city, language, province);
+  const otherSkillStr = customSkills.map((c) => c.text).join(', ');
+
   const previewJob: JobDoc = {
     id: editingJob?.id || 'preview',
     contractorId,
@@ -251,15 +303,21 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
     contractorRating,
     contractorJobsCompleted,
     contractorVerified: contractorJobsCompleted >= 3,
-    title: title.trim() || `${getSkillLabel(primarySkill, language)} — ${area}`,
+    title: title.trim() || `${getSkillLabel(primarySkill, language)} — ${cityLabel}`,
     description: description.trim(),
     skill: primarySkill,
-    skills,
-    otherSkill: otherSkill.trim(),
+    skills: skills.length > 0 ? skills : [primarySkill],
+    customSkills,
+    otherSkill: otherSkillStr,
     headcount,
     filledCount: editingJob?.filledCount || 0,
-    area,
     city,
+    cityId,
+    province,
+    customCity,
+    address: showFullAddressPublic ? address.trim() : '',
+    localityHint: effectiveLocalityHint,
+    showFullAddressPublic,
     landmark: landmark.trim(),
     date: startDate,
     startDate,
@@ -287,7 +345,7 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
     setSaving(true);
 
     try {
-      let cleanTitle = title.trim() || `${getSkillLabel(primarySkill, language)} — ${area}`;
+      let cleanTitle = title.trim() || `${getSkillLabel(primarySkill, language)} — ${cityLabel}`;
       let cleanDesc = description.trim();
       let riskFlag: 'none' | 'low' | 'medium' | 'high' = 'none';
       let riskReason = '';
@@ -343,6 +401,7 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         }
       }
 
+      const effectiveSkills: SkillId[] = skills.length > 0 ? skills : [primarySkill];
       const saved = await saveMarketplaceListing({
         existingJobId: editingJob?.id,
         contractorId,
@@ -351,15 +410,22 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
         contractorJobsCompleted,
         title: cleanTitle,
         description: cleanDesc,
-        skills,
-        otherSkill,
+        skills: effectiveSkills,
+        customSkills,
+        otherSkill: otherSkillStr,
         headcount,
         durationValue,
         durationUnit,
         startDate,
         startTime,
-        area,
         city,
+        province,
+        customCity,
+        address,
+        addressParts,
+        localityHint: effectiveLocalityHint,
+        coords,
+        showFullAddressPublic,
         landmark,
         wageType,
         wageMin,
@@ -400,8 +466,10 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
                   jobId: saved.id,
                   job: {
                     skill: primarySkill,
-                    area,
+                    customSkills,
                     city,
+                    province,
+                    localityHint: effectiveLocalityHint,
                     date: startDate,
                     headcount: urgency === 'urgent' ? 20 : 10,
                     offeredWage: Math.round((wageMin + wageMax) / 2),
@@ -414,6 +482,10 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
             const realTargets = (matchRes.candidates || [])
               .filter((m) => !m.worker.isDemo && m.worker.uid !== contractorId)
               .slice(0, cap);
+            const locSummaryUr = effectiveLocalityHint
+              ? `${effectiveLocalityHint}، ${getLocalizedCityName(city, 'ur', province)}`
+              : getLocalizedCityName(city, 'ur', province);
+            const locSummaryEn = effectiveLocalityHint ? `${effectiveLocalityHint}, ${city}` : city;
             await Promise.all(
               realTargets.map((m) =>
                 createNotification({
@@ -422,8 +494,8 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
                   type: urgency === 'urgent' ? 'urgent_job' : 'offer',
                   titleUr: urgency === 'urgent' ? 'فوری کام کا اعلان!' : 'آپ کے لیے نیا کام!',
                   titleEn: urgency === 'urgent' ? 'Urgent Job Near You!' : 'New Matching Job!',
-                  messageUr: `${cleanTitle} (${area}) — ${wageMin.toLocaleString()}–${wageMax.toLocaleString()} روپے`,
-                  messageEn: `${cleanTitle} in ${area} — PKR ${wageMin.toLocaleString()}–${wageMax.toLocaleString()}`,
+                  messageUr: `${cleanTitle} (${locSummaryUr}) — ${wageMin.toLocaleString()}–${wageMax.toLocaleString()} روپے`,
+                  messageEn: `${cleanTitle} in ${locSummaryEn} — PKR ${wageMin.toLocaleString()}–${wageMax.toLocaleString()}`,
                   relatedId: saved.id,
                 }).catch(() => {})
               )
@@ -511,40 +583,16 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
             placeholder={language === 'ur' ? 'مثلاً: 2 کمروں کا پلاسٹر اور مرمت' : 'e.g., 2-Room Plaster & Wall Repair'}
           />
 
-          <div className="space-y-2.5">
-            <label className="type-caption font-medium text-[#292D3A] block">
-              {language === 'ur' ? 'کون سے کاریگر چاہئیں؟' : 'Skills Needed'}
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {SKILL_TAXONOMY.map((s) => {
-                const active = skills.includes(s.id);
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => toggleSkill(s.id)}
-                    className={`min-h-[48px] px-4 rounded-full type-caption font-medium inline-flex items-center gap-1.5 transition-colors ${
-                      active
-                        ? 'bg-[#3B1EFF] text-white'
-                        : 'bg-[#D7E8FA]/55 text-[#292D3A]'
-                    }`}
-                  >
-                    {active && <Check className="w-4 h-4" strokeWidth={2.2} />}
-                    <span>{language === 'ur' ? s.labelUr : s.labelEn}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <VoiceInput
-              id="listing-other-skill"
-              maxLength={80}
-              value={otherSkill}
-              onChange={setOtherSkill}
-              language={language}
-              promptText={language === 'ur' ? 'اگر کوئی اور مہارت درکار ہو تو بولیں یا لکھیں' : 'Speak or type any other skill needed'}
-              placeholder={language === 'ur' ? 'کوئی اور مہارت (اختیاری)' : 'Other skill (optional)'}
-            />
-          </div>
+          <SkillPicker
+            label={language === 'ur' ? 'کون سے کاریگر چاہئیں؟' : 'Skills Needed'}
+            mode="multiple"
+            selectedSkills={skills}
+            onChangeSkills={setSkills}
+            customSkills={customSkills}
+            onChangeCustomSkills={setCustomSkills}
+            maxCustom={2}
+            language={language}
+          />
 
             <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#292D3A]/10">
               <div>
@@ -671,39 +719,53 @@ export const CreateListingWizard: React.FC<CreateListingWizardProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <label className="type-caption font-medium text-[#292D3A] block">
-              {language === 'ur' ? 'شہر اور علاقہ' : 'City & Area'}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {CITIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => {
-                    setCity(c);
-                    const first = PAKISTAN_AREAS.find((a) => a.city === c);
-                    if (first) setArea(first.area);
-                  }}
-                  className={`min-h-[48px] rounded-[14px] type-caption font-medium ${
-                    city === c ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/55 text-[#292D3A]'
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-            <select
-              value={area}
-              onChange={(e) => setArea(e.target.value)}
-              className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+          <div className="space-y-4">
+            <CityPickerField
+              label={t('city', language)}
+              required
+              value={{ city, cityId, province, customCity }}
+              onChange={(picked) => {
+                setCity(picked.city);
+                setCityId(picked.cityId || '');
+                if (picked.province) setProvince(picked.province);
+                setCustomCity(picked.customCity || null);
+              }}
+              language={language}
+            />
+
+            <AddressField
+              id="listing-address"
+              city={city}
+              value={{ address, addressParts, localityHint, coords }}
+              onChange={(addrVal) => {
+                setAddress(addrVal.address);
+                setAddressParts(addrVal.addressParts);
+                if (addrVal.localityHint !== undefined) setLocalityHint(addrVal.localityHint);
+                if (addrVal.coords !== undefined) setCoords(addrVal.coords);
+              }}
+              language={language}
+              showGeolocation
+            />
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showFullAddressPublic}
+              onClick={() => setShowFullAddressPublic((v) => !v)}
+              className="w-full min-h-[52px] px-4 py-2.5 rounded-[16px] bg-[#D7E8FA]/35 flex items-center justify-between gap-3 text-start"
             >
-              {PAKISTAN_AREAS.filter((a) => a.city === city).map((a) => (
-                <option key={a.area} value={a.area}>
-                  {language === 'ur' ? `${a.areaUr} (${a.area})` : a.area}
-                </option>
-              ))}
-            </select>
+              <span className="type-caption font-medium text-[#292D3A]">
+                {t('showFullAddressPublic', language)}
+              </span>
+              <span
+                className={`px-3 py-1 rounded-full text-[12px] font-medium shrink-0 ${
+                  showFullAddressPublic ? 'bg-[#5DF9C0] text-[#292D3A]' : 'bg-[#292D3A]/15 text-[#292D3A]/70'
+                }`}
+              >
+                {showFullAddressPublic ? (language === 'ur' ? 'آن' : 'On') : language === 'ur' ? 'بند' : 'Off'}
+              </span>
+            </button>
+
             <VoiceInput
               id="listing-landmark"
               maxLength={140}

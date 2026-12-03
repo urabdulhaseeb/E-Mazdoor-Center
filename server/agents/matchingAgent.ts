@@ -1,5 +1,6 @@
 import { Type } from '@google/genai';
 import { getGeminiClient, TEXT_MODEL, withRetry } from '../geminiClient.ts';
+import { getLocalizedCityName } from '../../shared/cities.ts';
 import { type MatchableWorker, type MatchJobInput, rankWorkersForJob } from '../../shared/scoring.ts';
 import type { MatchCandidateResult, PublicWorkerCard } from '../../shared/types.ts';
 import { addAgentLog, getFlaggedUidSet, getSeededWorkersInternal } from '../store.ts';
@@ -13,7 +14,7 @@ export interface MatchingRequestInput {
 
 export interface MatchingResponseOutput {
   candidates: MatchCandidateResult[];
-  widenedArea: boolean;
+  widenedProvince: boolean;
   widenedCity: boolean;
   searchRadiusKm: number;
   noteUr: string;
@@ -23,7 +24,6 @@ export interface MatchingResponseOutput {
 export async function runMatchingAgent(input: MatchingRequestInput): Promise<MatchingResponseOutput> {
   const flaggedSet = getFlaggedUidSet();
 
-  // Merge live Firestore workerDirectory entries + seeded Pakistani workers (dedup by uid)
   const workerMap = new Map<string, MatchableWorker>();
 
   for (const sw of getSeededWorkersInternal()) {
@@ -31,9 +31,14 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
       uid: sw.uid,
       displayName: sw.displayName,
       skills: sw.skills,
+      customSkills: sw.customSkills,
       experienceYears: sw.experienceYears,
-      area: sw.area,
       city: sw.city,
+      cityId: sw.cityId,
+      province: sw.province,
+      customCity: sw.customCity,
+      willingToWorkIn: sw.willingToWorkIn,
+      localityHint: sw.localityHint,
       availability: sw.availability,
       bookedDates: sw.bookedDates,
       avgRating: sw.avgRating,
@@ -58,7 +63,6 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
 
   const ranked = rankWorkersForJob(Array.from(workerMap.values()), input.job, flaggedSet);
 
-  // Use Gemini ONLY to write concise plain-language Urdu & English reasons per match
   const reasonMap = new Map<string, { reasonUr: string; reasonEn: string }>();
 
   if (ranked.matches.length > 0) {
@@ -71,14 +75,16 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
         rating: m.worker.ratingCount > 0 ? m.worker.avgRating : 'new',
         completionRate: m.worker.jobsCompleted > 0 ? `${m.worker.completionRate}%` : 'new',
         distanceKm: m.distanceKm,
-        area: m.worker.area,
+        city: m.worker.city,
+        localityHint: m.worker.localityHint || '',
+        willingToTravel: m.worker.willingToWorkIn?.scope || 'home_only',
         score: m.score,
       }));
 
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: TEXT_MODEL,
-          contents: `Write a very short (max 12 words) plain-language match reason in Roman Urdu / Urdu AND English for each worker below. Never mention wages or private info. Example Urdu: "6 سال کا تجربہ، 4.7 ریٹنگ، 2 کلومیٹر دور".\nWorkers: ${JSON.stringify(summaryPayload)}`,
+          contents: `Write a very short (max 12 words) plain-language match reason in Urdu AND English for each worker below. Never mention wages or private info. Example Urdu: "6 سال کا تجربہ، 4.7 ریٹنگ، لاہور میں دستیاب".\nWorkers: ${JSON.stringify(summaryPayload)}`,
           config: {
             responseMimeType: 'application/json',
             responseSchema: {
@@ -119,6 +125,10 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
     const generated = reasonMap.get(m.worker.uid);
     const ratingStr = m.worker.ratingCount > 0 ? `${m.worker.avgRating.toFixed(1)}★` : 'نیا مزدور';
     const ratingStrEn = m.worker.ratingCount > 0 ? `${m.worker.avgRating.toFixed(1)}★` : 'New worker';
+    const cityUr = getLocalizedCityName(m.worker.city, 'ur', m.worker.province);
+    const cityEn = getLocalizedCityName(m.worker.city, 'en', m.worker.province);
+    const locSuffixUr = m.worker.localityHint ? `${cityUr} · ${m.worker.localityHint}` : cityUr;
+    const locSuffixEn = m.worker.localityHint ? `${cityEn} · ${m.worker.localityHint}` : cityEn;
     return {
       worker: m.worker,
       score: m.score,
@@ -126,18 +136,18 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
       breakdown: m.breakdown,
       reasonUr:
         generated?.reasonUr ||
-        `${m.worker.experienceYears} سال کا تجربہ، ${ratingStr}، ${m.distanceKm} کلومیٹر دور (${m.worker.area})`,
+        `${m.worker.experienceYears} سال کا تجربہ، ${ratingStr}، ${locSuffixUr}`,
       reasonEn:
         generated?.reasonEn ||
-        `${m.worker.experienceYears} yrs exp, ${ratingStrEn}, ${m.distanceKm} km away (${m.worker.area})`,
+        `${m.worker.experienceYears} yrs exp, ${ratingStrEn}, ${locSuffixEn}`,
     };
   });
 
   addAgentLog({
     agentName: 'MatchingAgent',
-    action: ranked.widenedArea ? 'rank_workers_widened' : 'rank_workers',
-    inputSummary: `Job ${input.job.skill} x${input.job.headcount} in ${input.job.area}, ${input.job.city} on ${input.job.date}`,
-    outputSummary: `Matched ${candidates.length} workers (radius ${ranked.searchRadiusKm}km). Top: ${candidates
+    action: ranked.widenedProvince ? 'rank_workers_widened' : 'rank_workers',
+    inputSummary: `Job ${input.job.skill} x${input.job.headcount} in ${input.job.city} on ${input.job.date}`,
+    outputSummary: `Matched ${candidates.length} workers. Top: ${candidates
       .slice(0, 3)
       .map((c) => `${c.worker.displayName} (${c.score}/100)`)
       .join(', ')}`,
@@ -147,7 +157,7 @@ export async function runMatchingAgent(input: MatchingRequestInput): Promise<Mat
 
   return {
     candidates,
-    widenedArea: ranked.widenedArea,
+    widenedProvince: ranked.widenedProvince,
     widenedCity: ranked.widenedCity,
     searchRadiusKm: ranked.searchRadiusKm,
     noteUr: ranked.noteUr,

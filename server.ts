@@ -7,6 +7,11 @@ import { type AuthedRequest, rateLimitByUser, requireAuth } from './server/authM
 import { getGeminiClient, TRANSCRIBE_MODEL, withRetry } from './server/geminiClient.ts';
 import { dispatchToAgent } from './server/orchestrator.ts';
 import {
+  normalizeAndTrackCustomSkill,
+  tidySpokenOrTypedAddress,
+} from './server/agents/locationSkillHelper.ts';
+import { normalizeCityValue } from './shared/cities.ts';
+import {
   addSafetyReport,
   checkMarketplaceRateLimit,
   getAgentLogs,
@@ -84,22 +89,68 @@ async function startServer() {
     res.json({ logs: getAgentLogs(80) });
   });
 
+  // Normalize custom skill with Gemini + track usage counts
+  app.post('/api/skills/normalize', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      const result = await normalizeAndTrackCustomSkill({
+        text: typeof b.text === 'string' ? b.text : '',
+        existingSkills: Array.isArray(b.existingSkills) ? b.existingSkills : [],
+        existingCustomSkills: Array.isArray(b.existingCustomSkills) ? b.existingCustomSkills : [],
+        language: b.language === 'en' ? 'en' : 'ur',
+        actorUid: req.user!.uid,
+      });
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Custom skill normalize error:', err);
+      res.status(500).json({ error: 'Could not process skill', messageUr: 'ہنر محفوظ کرنے میں مسئلہ آیا۔' });
+    }
+  });
+
+  // Tidy spoken/typed address with Gemini without inventing facts
+  app.post('/api/address/tidy', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      const result = await tidySpokenOrTypedAddress({
+        text: typeof b.text === 'string' ? b.text : '',
+        city: typeof b.city === 'string' ? b.city : undefined,
+        language: b.language === 'en' ? 'en' : 'ur',
+        actorUid: req.user!.uid,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('Address tidy error:', err);
+      res.status(500).json({ error: 'Address formatting failed', messageUr: 'پتہ ترتیب دینے میں مسئلہ آیا۔' });
+    }
+  });
+
   // Agent 3: Matching Agent
   app.post('/api/agents/matching', requireAuth, agentLimiter, async (req: AuthedRequest, res) => {
     try {
       const { jobId, job, firestoreWorkers } = req.body ?? {};
-      if (!jobId || !job?.skill || !job?.area || !job?.city) {
+      if (!jobId || (!job?.skill && (!Array.isArray(job?.customSkills) || job.customSkills.length === 0)) || !job?.city) {
         res.status(400).json({ error: 'Valid job payload required', messageUr: 'کام کی تفصیل نامکمل ہے۔' });
         return;
       }
+      const normCity = normalizeCityValue(String(job.city), typeof job.province === 'string' ? job.province : undefined);
       const result = await dispatchToAgent({
         type: 'matching',
         payload: {
           jobId: String(jobId).slice(0, 128),
           job: {
-            skill: job.skill,
-            area: String(job.area).slice(0, 100),
-            city: job.city === 'Lahore' ? 'Lahore' : 'Karachi',
+            skill: job.skill || job.customSkills?.[0]?.mappedSkillId || 'helper',
+            customSkills: Array.isArray(job.customSkills) ? job.customSkills.slice(0, 2) : undefined,
+            city: normCity.city,
+            province: normCity.province,
+            localityHint: typeof job.localityHint === 'string' ? job.localityHint.slice(0, 80) : undefined,
+            coords:
+              job.coords && typeof job.coords.lat === 'number' && typeof job.coords.lng === 'number'
+                ? { lat: job.coords.lat, lng: job.coords.lng }
+                : undefined,
             date: String(job.date || new Date().toISOString().slice(0, 10)).slice(0, 20),
             headcount: Math.max(1, Math.min(50, Number(job.headcount) || 1)),
             offeredWage: Math.max(500, Math.min(30000, Number(job.offeredWage) || 2500)),
@@ -284,7 +335,7 @@ async function startServer() {
 
   // ================= LIVE JOB MARKETPLACE ROUTES =================
 
-  // Seeded Karachi & Lahore demo listings + demo conversations
+  // Seeded all-Pakistan demo listings + demo conversations
   app.get('/api/marketplace/seeded', requireAuth, (_req, res) => {
     res.json(getSeededMarketplaceData());
   });

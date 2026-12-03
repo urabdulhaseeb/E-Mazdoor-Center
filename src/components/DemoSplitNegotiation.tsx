@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { speakText } from '../lib/voice.ts';
+import { getLocalizedCityName } from '../../shared/taxonomy.ts';
 import { formatWageRange, scoreListingForWorker } from '../../shared/marketplace.ts';
 import type {
   AppLanguage,
@@ -238,7 +239,9 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
               skills: [kind === 'urgent' ? 'electrician' : 'helper'],
               headcount: 2,
               city: 'Karachi',
-              area: 'Gulshan-e-Iqbal',
+              province: 'sindh',
+              localityHint: 'Gulshan-e-Iqbal',
+              address: 'Block 13-D, Gulshan-e-Iqbal, Karachi',
               wageType: 'daily',
               wageMin,
               wageMax,
@@ -297,8 +300,12 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
         skills: ['electrician'],
         headcount: 2,
         filledCount: 0,
-        area: 'Gulshan-e-Iqbal',
         city: 'Karachi',
+        cityId: 'karachi',
+        province: 'sindh',
+        localityHint: 'Gulshan-e-Iqbal',
+        address: '',
+        showFullAddressPublic: false,
         date: tomorrow,
         startDate: tomorrow,
         startTime: '08:30',
@@ -347,8 +354,10 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
       displayName: 'Muhammad Tariq',
       skills: ['electrician', 'mason'] as JobDoc['skill'][],
       experienceYears: 6,
-      area: 'Gulshan-e-Iqbal',
-      city: 'Karachi' as const,
+      city: 'Karachi',
+      cityId: 'karachi',
+      province: 'sindh' as const,
+      localityHint: 'Gulshan-e-Iqbal',
       availability: ['today', 'tomorrow'],
       avgRating: 4.8,
       ratingCount: 19,
@@ -373,7 +382,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
           workerId: worker.uid,
           workerName: worker.displayName,
           jobId: job.id,
-          jobTitle: job.title || job.area,
+          jobTitle: job.title || `${job.skill} — ${getLocalizedCityName(job.city, language, job.province)}`,
           matchScore: fit.score,
           reasonUr: fit.reasonUr,
           reasonEn: fit.reasonEn,
@@ -648,13 +657,14 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                             )}
                           </div>
                           <h3 className="type-body font-medium text-[#292D3A]">
-                            {job.title || `${job.skill} — ${job.area}`}
+                            {job.title || `${job.skill} — ${getLocalizedCityName(job.city, language, job.province)}`}
                           </h3>
                           <div className="type-heading text-[#3B1EFF] tabular-nums">
                             {formatWageRange(job, language)}
                           </div>
                           <div className="type-caption text-[#292D3A]/65">
-                            {job.area}, {job.city} · {job.contractorName}
+                            {job.localityHint ? `${job.localityHint}, ` : ''}
+                            {getLocalizedCityName(job.city, language, job.province)} · {job.contractorName}
                           </div>
                         </div>
                         <button
@@ -687,7 +697,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
                     <div className="flex items-center gap-2 min-w-0">
                       <MessageSquare className="w-4 h-4 text-[#5DF9C0] shrink-0" strokeWidth={2} />
                       <span className="type-caption font-medium truncate">
-                        {activeChatJob.title || activeChatJob.area}
+                        {activeChatJob.title || getLocalizedCityName(activeChatJob.city, language, activeChatJob.province)}
                       </span>
                     </div>
                     <button
@@ -829,7 +839,7 @@ export const DemoSplitNegotiation: React.FC<DemoSplitNegotiationProps> = ({
             >
               {workers.map((w) => (
                 <option key={w.uid} value={w.uid}>
-                  {w.displayName} ({w.area})
+                  {w.displayName} ({getLocalizedCityName(w.city, language, w.province)})
                 </option>
               ))}
             </select>

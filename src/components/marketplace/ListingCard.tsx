@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppLanguage, JobDoc } from '../../../shared/types.ts';
-import { getSkillLabel } from '../../../shared/taxonomy.ts';
+import { getLocalizedCityName, getSkillLabel } from '../../../shared/taxonomy.ts';
 import {
   formatDurationLabel,
   formatRelativeTime,
@@ -23,6 +23,7 @@ import {
   type ListingFitScore,
 } from '../../../shared/marketplace.ts';
 import { StatusChip } from '../ui/DesignSystem.tsx';
+import { SkillBadgeList } from '../ui/SkillPicker.tsx';
 
 interface ListingCardProps {
   job: JobDoc;
@@ -46,7 +47,9 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   previewMode = false,
 }) => {
   const skills = job.skills && job.skills.length > 0 ? job.skills : [job.skill];
-  const title = job.title?.trim() || `${getSkillLabel(job.skill, language)} — ${job.area}`;
+  const localizedCity = getLocalizedCityName(job.city, language, job.province);
+  const locationLine = job.localityHint ? `${job.localityHint}, ${localizedCity}` : localizedCity;
+  const title = job.title?.trim() || `${getSkillLabel(job.skill, language)} — ${locationLine}`;
   const isUrgent = job.urgency === 'urgent';
   const remaining = Math.max(0, job.headcount - (job.filledCount || 0));
 
@@ -131,28 +134,20 @@ export const ListingCard: React.FC<ListingCardProps> = ({
       </div>
 
       {/* Skills Chips */}
-      <div className="flex flex-wrap gap-1.5">
-        {skills.slice(0, 3).map((sk) => (
-          <span
-            key={sk}
-            className="px-3 py-1 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium"
-          >
-            {getSkillLabel(sk, language)}
-          </span>
-        ))}
-        {job.otherSkill && (
-          <span className="px-3 py-1 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium">
-            {job.otherSkill}
-          </span>
-        )}
-      </div>
+      <SkillBadgeList
+        skills={skills.slice(0, 3)}
+        customSkills={job.customSkills}
+        otherSkill={job.otherSkill}
+        language={language}
+        compact
+      />
 
-      {/* Key Meta Row */}
+      {/* Key Meta Row (NEVER exposes full address) */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 type-caption text-[#292D3A]/75 tabular-nums">
         <span className="inline-flex items-center gap-1.5">
           <MapPin className="w-4 h-4 text-[#3B1EFF] shrink-0" strokeWidth={2} />
           <span>
-            {job.area}, {job.city}
+            {locationLine}
             {fit && fit.distanceKm <= 60 ? ` · ~${fit.distanceKm} km` : ''}
           </span>
         </span>

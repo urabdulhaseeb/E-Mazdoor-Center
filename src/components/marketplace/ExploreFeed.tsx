@@ -11,13 +11,18 @@ import {
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
 import { apiFetch } from '../../lib/api.ts';
-import { toggleSavedJobBookmark } from '../../lib/firestoreData.ts';
+import { normalizeJobDoc, toggleSavedJobBookmark } from '../../lib/firestoreData.ts';
 import {
-  CITIES,
+  getLocalizedCityName,
+  getProvinceLabel,
   getSkillLabel,
+  normalizeCityValue,
+  PROVINCES,
   SKILL_TAXONOMY,
+  type ProvinceId,
   type SkillId,
 } from '../../../shared/taxonomy.ts';
+import { t } from '../../../shared/i18n.ts';
 import type {
   AppLanguage,
   ApplicationDoc,
@@ -32,6 +37,7 @@ import {
 } from '../../../shared/marketplace.ts';
 import { BottomSheet, EmptyState, triggerHaptic } from '../ui/DesignSystem.tsx';
 import { VoiceInput } from '../ui/VoiceField.tsx';
+import { CityPickerField, type CitySelectionValue } from '../ui/CityPicker.tsx';
 import { ListingCard } from './ListingCard.tsx';
 
 interface ExploreFeedProps {
@@ -66,8 +72,10 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
   const [liveError, setLiveError] = useState('');
 
   const [filterOpen, setFilterOpen] = useState(false);
-  const [filterCity, setFilterCity] = useState<'all' | 'Karachi' | 'Lahore'>('all');
+  const [filterCityVal, setFilterCityVal] = useState<CitySelectionValue>({ city: '' });
+  const [filterProvince, setFilterProvince] = useState<'' | ProvinceId>('');
   const [filterSkill, setFilterSkill] = useState<'all' | SkillId>('all');
+  const [filterCustomSkillQuery, setFilterCustomSkillQuery] = useState('');
   const [filterMinWage, setFilterMinWage] = useState<number>(0);
   const [filterUrgentOnly, setFilterUrgentOnly] = useState(false);
   const [filterMealsOnly, setFilterMealsOnly] = useState(false);
@@ -123,11 +131,11 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
         const docs = snap.docs
           .map((d) => {
             const raw = d.data() as Omit<JobDoc, 'id'>;
-            return {
+            return normalizeJobDoc({
               id: d.id,
               ...raw,
               createdAt: raw.createdAt || new Date().toISOString(),
-            } as JobDoc;
+            } as JobDoc);
           })
           .filter((j) => !isListingExpired(j) && j.riskFlag !== 'high');
 
@@ -199,24 +207,73 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
 
   const scoredAndFiltered = useMemo(() => {
     const qLower = searchQuery.trim().toLowerCase();
+    const customQ = filterCustomSkillQuery.trim().toLowerCase();
+    const workerCityNorm = workerProfile
+      ? normalizeCityValue(workerProfile.city, workerProfile.province, workerProfile.customCity)
+      : null;
+    const workerWillingCities = new Set(
+      (workerProfile?.willingToWorkIn?.cities || []).map(
+        (c) => normalizeCityValue(c, workerProfile?.province).cityId
+      )
+    );
+
+    const getLocalityTier = (job: JobDoc): number => {
+      if (!workerCityNorm) return 2;
+      const jNorm = normalizeCityValue(job.city, job.province, job.customCity);
+      if (jNorm.cityId === workerCityNorm.cityId) return 0;
+      if (
+        workerProfile?.willingToWorkIn?.scope === 'pakistan' ||
+        (workerProfile?.willingToWorkIn?.scope === 'province' && jNorm.province === workerCityNorm.province) ||
+        workerWillingCities.has(jNorm.cityId)
+      ) {
+        return 1;
+      }
+      if (jNorm.province === workerCityNorm.province) return 2;
+      return 3;
+    };
+
     return mergedJobs
       .map((job) => ({
         job,
         fit: scoreListingForWorker(job, workerProfile),
+        tier: getLocalityTier(job),
       }))
       .filter(({ job }) => {
         if (feedTab === 'urgent' && job.urgency !== 'urgent') return false;
         if (feedTab === 'saved' && !savedIds.has(job.id)) return false;
-        if (filterCity !== 'all' && job.city !== filterCity) return false;
+
+        const jNorm = normalizeCityValue(job.city, job.province, job.customCity);
+        if (filterCityVal.city) {
+          const fNorm = normalizeCityValue(filterCityVal.city, filterCityVal.province);
+          if (jNorm.cityId !== fNorm.cityId) return false;
+        }
+        if (filterProvince && jNorm.province !== filterProvince) return false;
+
         if (filterSkill !== 'all') {
           const skills = job.skills?.length ? job.skills : [job.skill];
-          if (!skills.includes(filterSkill)) return false;
+          const mappedMatch = (job.customSkills || []).some((cs) => cs.mappedSkillId === filterSkill);
+          if (!skills.includes(filterSkill) && !mappedMatch) return false;
+        }
+        if (customQ) {
+          const customText = [
+            ...(job.customSkills || []).map((cs) => cs.text),
+            job.otherSkill || '',
+            job.title || '',
+            job.description || '',
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!customText.includes(customQ)) return false;
         }
         if (filterMinWage > 0 && (job.wageMax || job.offeredWage || 0) < filterMinWage) return false;
         if (filterUrgentOnly && job.urgency !== 'urgent') return false;
         if (filterMealsOnly && !job.extras?.meals) return false;
         if (qLower) {
-          const hay = `${job.title || ''} ${job.description || ''} ${job.area} ${job.city} ${job.contractorName} ${job.skill}`.toLowerCase();
+          const cityUr = getLocalizedCityName(job.city, 'ur', jNorm.province).toLowerCase();
+          const provEn = getProvinceLabel(jNorm.province, 'en').toLowerCase();
+          const provUr = getProvinceLabel(jNorm.province, 'ur').toLowerCase();
+          const customTexts = (job.customSkills || []).map((cs) => cs.text).join(' ');
+          const hay = `${job.title || ''} ${job.description || ''} ${job.localityHint || ''} ${job.city} ${cityUr} ${provEn} ${provUr} ${job.contractorName} ${job.skill} ${job.otherSkill || ''} ${customTexts}`.toLowerCase();
           if (!hay.includes(qLower)) return false;
         }
         return true;
@@ -235,9 +292,13 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
           return (b.job.wageMax || b.job.offeredWage) - (a.job.wageMax || a.job.offeredWage);
         }
         if (sortBy === 'nearest') {
+          if (a.tier !== b.tier) return a.tier - b.tier;
           return a.fit.distanceKm - b.fit.distanceKm;
         }
-        // On For You, prioritize real live contractor listings ahead of demo placeholders when scores are close
+        // On For You, prioritize worker's city > willing cities > province > rest of Pakistan, then fit score
+        if (feedTab === 'for_you' && a.tier !== b.tier && Math.abs(b.fit.score - a.fit.score) < 25) {
+          return a.tier - b.tier;
+        }
         const liveDiff = (b.job.isDemo ? 0 : 1) - (a.job.isDemo ? 0 : 1);
         if (liveDiff !== 0 && Math.abs(b.fit.score - a.fit.score) <= 15) return liveDiff;
         if (b.fit.score !== a.fit.score) return b.fit.score - a.fit.score;
@@ -248,8 +309,10 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
     workerProfile,
     feedTab,
     savedIds,
-    filterCity,
+    filterCityVal,
+    filterProvince,
     filterSkill,
+    filterCustomSkillQuery,
     filterMinWage,
     filterUrgentOnly,
     filterMealsOnly,
@@ -258,15 +321,19 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
   ]);
 
   const activeFilterCount =
-    (filterCity !== 'all' ? 1 : 0) +
+    (filterCityVal.city ? 1 : 0) +
+    (filterProvince ? 1 : 0) +
     (filterSkill !== 'all' ? 1 : 0) +
+    (filterCustomSkillQuery.trim() ? 1 : 0) +
     (filterMinWage > 0 ? 1 : 0) +
     (filterUrgentOnly ? 1 : 0) +
     (filterMealsOnly ? 1 : 0);
 
   const clearAllFilters = () => {
-    setFilterCity('all');
+    setFilterCityVal({ city: '' });
+    setFilterProvince('');
     setFilterSkill('all');
+    setFilterCustomSkillQuery('');
     setFilterMinWage(0);
     setFilterUrgentOnly(false);
     setFilterMealsOnly(false);
@@ -327,8 +394,8 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
           onChange={setSearchQuery}
           language={language}
           leadingIcon={<Search className="w-4 h-4" strokeWidth={2} />}
-          promptText={language === 'ur' ? 'علاقہ یا کام کا نام بول کر تلاش کریں' : 'Speak an area or job skill to search'}
-          placeholder={language === 'ur' ? 'علاقہ یا کام تلاش کریں...' : 'Search area, skill, or title...'}
+          promptText={language === 'ur' ? 'شہر یا کام کا نام بول کر تلاش کریں' : 'Speak a city, locality, or job skill to search'}
+          placeholder={language === 'ur' ? 'شہر، محلہ یا کام تلاش کریں...' : 'Search city, skill, or title...'}
           className="flex-1 min-w-0"
         />
 
@@ -374,13 +441,23 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
       {/* Removable Active Filter Chips */}
       {activeFilterCount > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          {filterCity !== 'all' && (
+          {filterCityVal.city && (
             <button
               type="button"
-              onClick={() => setFilterCity('all')}
+              onClick={() => setFilterCityVal({ city: '' })}
               className="px-3 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium inline-flex items-center gap-1"
             >
-              <span>{filterCity}</span>
+              <span>{getLocalizedCityName(filterCityVal.city, language, filterCityVal.province)}</span>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {filterProvince && (
+            <button
+              type="button"
+              onClick={() => setFilterProvince('')}
+              className="px-3 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium inline-flex items-center gap-1"
+            >
+              <span>{getProvinceLabel(filterProvince, language)}</span>
               <X className="w-3.5 h-3.5" />
             </button>
           )}
@@ -391,6 +468,16 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
               className="px-3 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium inline-flex items-center gap-1"
             >
               <span>{getSkillLabel(filterSkill, language)}</span>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {filterCustomSkillQuery.trim() && (
+            <button
+              type="button"
+              onClick={() => setFilterCustomSkillQuery('')}
+              className="px-3 py-1.5 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium inline-flex items-center gap-1"
+            >
+              <span>{filterCustomSkillQuery.trim()}</span>
               <X className="w-3.5 h-3.5" />
             </button>
           )}
@@ -546,24 +633,30 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2.5">
+          <CityPickerField
+            label={t('city', language)}
+            value={filterCityVal}
+            onChange={setFilterCityVal}
+            language={language}
+            allowAllPakistan
+          />
+
+          <div className="space-y-2">
             <label className="type-caption font-medium text-[#292D3A] block">
-              {language === 'ur' ? 'شہر' : 'City'}
+              {t('province', language)}
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['all', ...CITIES] as const).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setFilterCity(c)}
-                  className={`min-h-[46px] px-3 py-2 rounded-[14px] type-caption font-medium active:scale-[0.98] transition-colors ${
-                    filterCity === c ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/55 text-[#292D3A]'
-                  }`}
-                >
-                  {c === 'all' ? (language === 'ur' ? 'سب' : 'All') : c}
-                </button>
+            <select
+              value={filterProvince}
+              onChange={(e) => setFilterProvince((e.target.value || '') as '' | ProvinceId)}
+              className="w-full min-h-[52px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-caption font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+            >
+              <option value="">{t('allPakistan', language)}</option>
+              {PROVINCES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {language === 'ur' ? p.ur : p.en}
+                </option>
               ))}
-            </div>
+            </select>
           </div>
 
           <div className="space-y-2.5">
@@ -593,6 +686,17 @@ export const ExploreFeed: React.FC<ExploreFeedProps> = ({
                 </button>
               ))}
             </div>
+            <VoiceInput
+              id="explore-custom-skill-filter"
+              value={filterCustomSkillQuery}
+              onChange={setFilterCustomSkillQuery}
+              language={language}
+              placeholder={
+                language === 'ur'
+                  ? 'اضافی ہنر تلاش کریں (مثلاً سولر فٹر)...'
+                  : 'Filter by custom skill (e.g. Solar fitter)...'
+              }
+            />
           </div>
 
           <div className="space-y-2.5">

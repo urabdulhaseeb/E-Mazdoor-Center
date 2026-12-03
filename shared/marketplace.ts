@@ -1,6 +1,14 @@
-import { estimateDistanceKm as estimateAreaDistanceKm, getSkillMeta, type SkillId } from './taxonomy.ts';
+import {
+  estimateCityDistanceKm,
+  getCityWageMultiplier,
+  getLocalizedCityName,
+  getProvinceLabel,
+  normalizeCityValue,
+} from './cities.ts';
+import { fuzzyCustomSkillSimilarity, getSkillMeta, type SkillId } from './taxonomy.ts';
 import type {
   AppLanguage,
+  CustomSkillEntry,
   DurationUnit,
   JobDoc,
   JobUrgency,
@@ -9,8 +17,8 @@ import type {
 } from './types.ts';
 
 /**
- * Market daily-wage benchmarks in Pakistan (PKR/day) by skill & city.
- * Used by Listing Assistant Agent & live Market Hint on Step 3.
+ * Market daily-wage benchmarks in Pakistan (PKR/day) by skill.
+ * Used by Listing Assistant Agent & live Market Hint.
  */
 const BASE_DAILY_MARKET_RATES: Record<SkillId, { min: number; max: number }> = {
   mason: { min: 2800, max: 3600 },
@@ -34,6 +42,7 @@ export function stripHtml(input: string): string {
 }
 
 const PHONE_REGEX = /(?:\+92|0092|92|0)?[\s\-./]*3\d{2}[\s\-./]*\d{3}[\s\-./]*\d{4}\b|\b\d{10,13}\b/g;
+const ADDRESS_SAFE_PHONE_REGEX = /(?:\+92|0092)[\s\-./]*3\d{2}[\s\-./]*\d{3}[\s\-./]*\d{4}\b|\b03\d{2}[\s\-./]*\d{7}\b|\b\d{10,13}\b/g;
 const URL_REGEX = /(?:https?:\/\/|www\.)[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+/gi;
 const HANDLE_REGEX = /\b(?:whatsapp|watsapp|jazzcash|easypaisa|sadapay|nayapay|iban|account\s*no)\s*[:#\-]?\s*[a-zA-Z0-9+.\-]{4,}/gi;
 
@@ -78,7 +87,11 @@ export interface SanitizeResult {
   hasAbusiveSignal: boolean;
 }
 
-export function sanitizeAndMaskText(raw: string, maskContacts: boolean): SanitizeResult {
+export function sanitizeAndMaskText(
+  raw: string,
+  maskContacts: boolean,
+  options?: { preserveAddressNumbers?: boolean }
+): SanitizeResult {
   let cleaned = stripHtml(raw);
   let masked = false;
 
@@ -87,7 +100,8 @@ export function sanitizeAndMaskText(raw: string, maskContacts: boolean): Sanitiz
   const hasAbusiveSignal = ABUSIVE_KEYWORDS.some((kw) => lower.includes(kw));
 
   if (maskContacts) {
-    const afterPhone = cleaned.replace(PHONE_REGEX, '[رابطہ چھپایا گیا]');
+    const phonePattern = options?.preserveAddressNumbers ? ADDRESS_SAFE_PHONE_REGEX : PHONE_REGEX;
+    const afterPhone = cleaned.replace(phonePattern, '[رابطہ چھپایا گیا]');
     const afterUrl = afterPhone.replace(URL_REGEX, '[لنک چھپایا گیا]');
     const afterHandle = afterUrl.replace(HANDLE_REGEX, '[رابطہ چھپایا گیا]');
     if (afterHandle !== cleaned) {
@@ -97,6 +111,47 @@ export function sanitizeAndMaskText(raw: string, maskContacts: boolean): Sanitiz
   }
 
   return { cleaned, masked, hasScamSignal, hasAbusiveSignal };
+}
+
+/**
+ * Sanitizes an address field without masking house/street/plot numbers (only masks 10+ digit phone numbers or URLs).
+ */
+export function sanitizeAddressText(raw: string): string {
+  const cleanedLines = (raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(ADDRESS_SAFE_PHONE_REGEX, '')
+    .replace(URL_REGEX, '')
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/\s+/g, ' ')
+        .replace(/^[\s,،]+|[\s,،]+$/g, '')
+        .trim()
+    )
+    .filter(Boolean);
+  return cleanedLines
+    .join(', ')
+    .replace(/\s*,\s*,+\s*/g, ', ')
+    .slice(0, 250)
+    .trim();
+}
+
+export function extractLocalityHintFromAddress(address?: string | null): string {
+  const clean = (address || '').trim();
+  if (!clean) return '';
+  const parts = clean
+    .split(/[,،\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  // Prefer the chunk containing locality/block/sector/road/chowk/town/colony, or the last descriptive segment
+  const localityPart =
+    parts.find((p) =>
+      /(?:town|colony|sector|phase|block|scheme|chaurangi|chowk|road|bazar|bazaar|abad|garden|society|housing|gulshan|johar|dha|model|cantt|saddar|ٹاون|ٹاؤن|کالونی|بلاک|سیکٹر|چوک|روڈ|بازار|سوسائٹی|گلشن)/i.test(
+        p
+      )
+    ) || parts[parts.length - 1];
+  return localityPart.slice(0, 60);
 }
 
 export function computeDurationDays(value: number, unit: DurationUnit): number {
@@ -113,7 +168,6 @@ export function isWithin48Hours(startDate: string, startTime = '08:00'): boolean
   const startMs = new Date(`${startDate}T${timePart}:00`).getTime();
   if (Number.isNaN(startMs)) return false;
   const diffHours = (startMs - Date.now()) / 3600_000;
-  // Allow same-day jobs slightly earlier today up to 48 hours ahead
   return diffHours >= -12 && diffHours <= 48;
 }
 
@@ -123,14 +177,12 @@ export function computeListingExpiryIso(urgency: JobUrgency, startDate: string, 
     const timePart = /^\d{2}:\d{2}$/.test(startTime) ? startTime : '08:00';
     const dt = new Date(`${startDate}T${timePart}:00`);
     if (!Number.isNaN(dt.getTime())) {
-      // Never expire an urgent listing in the past (e.g. posted after 10 AM for "Today 08:00")
       const minLiveUntil = now + 24 * 3600_000;
       const shiftGraceUntil = dt.getTime() + 6 * 3600_000;
       return new Date(Math.max(minLiveUntil, shiftGraceUntil)).toISOString();
     }
     return new Date(now + 48 * 3600_000).toISOString();
   }
-  // Standard listings expire in 14 days
   return new Date(now + 14 * 24 * 3600_000).toISOString();
 }
 
@@ -143,12 +195,14 @@ export function isListingExpired(job: JobDoc): boolean {
 
 export function computeMarketWageRange(
   skill: SkillId,
-  city: 'Karachi' | 'Lahore',
+  city: string,
   wageType: WageType = 'daily',
-  durationDays = 1
+  durationDays = 1,
+  customSkillLabel?: string
 ): { min: number; max: number; hintUr: string; hintEn: string } {
   const base = BASE_DAILY_MARKET_RATES[skill] || BASE_DAILY_MARKET_RATES.helper;
-  const cityFactor = city === 'Karachi' ? 1.04 : 0.98;
+  const normCity = normalizeCityValue(city);
+  const cityFactor = getCityWageMultiplier(normCity.city, normCity.province);
   const dailyMin = Math.round((base.min * cityFactor) / 100) * 100;
   const dailyMax = Math.round((base.max * cityFactor) / 100) * 100;
 
@@ -171,14 +225,18 @@ export function computeMarketWageRange(
   }
 
   const skillMeta = getSkillMeta(skill);
+  const skillUr = customSkillLabel || skillMeta.ur;
+  const skillEn = customSkillLabel || skillMeta.en;
+  const cityUr = getLocalizedCityName(normCity.city, 'ur', normCity.province);
+  const cityEn = getLocalizedCityName(normCity.city, 'en', normCity.province);
   const minFmt = min.toLocaleString('en-US');
   const maxFmt = max.toLocaleString('en-US');
 
   return {
     min,
     max,
-    hintUr: `${city} میں ${skillMeta.ur} کا عام ریٹ: ${minFmt} – ${maxFmt} روپے (${unitUr})`,
-    hintEn: `Typical ${skillMeta.en} rate in ${city}: PKR ${minFmt} – ${maxFmt} / ${unitEn}`,
+    hintUr: `${cityUr} میں ${skillUr} کا عام ریٹ: ${minFmt} – ${maxFmt} روپے (${unitUr})`,
+    hintEn: `Typical ${skillEn} rate in ${cityEn}: PKR ${minFmt} – ${maxFmt} / ${unitEn}`,
   };
 }
 
@@ -248,6 +306,37 @@ export interface ListingFitScore {
   reasonEn: string;
 }
 
+function workerMatchesCustomSkill(
+  workerSkills: SkillId[],
+  workerCustom: CustomSkillEntry[] | undefined,
+  jobCustom: CustomSkillEntry[] | undefined,
+  jobOtherSkill?: string
+): { matched: boolean; fuzzy: boolean; matchedLabel?: string } {
+  const allJobCustom: CustomSkillEntry[] = [
+    ...(jobCustom || []),
+    ...(jobOtherSkill && !(jobCustom || []).some((c) => c.text === jobOtherSkill)
+      ? [{ id: 'other', text: jobOtherSkill, normalizedKey: jobOtherSkill.toLowerCase(), isCustom: true as const }]
+      : []),
+  ];
+  for (const jcs of allJobCustom) {
+    if (jcs.mappedSkillId && workerSkills.includes(jcs.mappedSkillId)) {
+      return { matched: true, fuzzy: false, matchedLabel: jcs.text };
+    }
+    for (const wcs of workerCustom || []) {
+      if (wcs.normalizedKey === jcs.normalizedKey || wcs.text.toLowerCase() === jcs.text.toLowerCase()) {
+        return { matched: true, fuzzy: false, matchedLabel: wcs.text };
+      }
+      if (wcs.mappedSkillId && jcs.mappedSkillId && wcs.mappedSkillId === jcs.mappedSkillId) {
+        return { matched: true, fuzzy: false, matchedLabel: wcs.text };
+      }
+      if (fuzzyCustomSkillSimilarity(wcs.text, jcs.text) >= 0.6) {
+        return { matched: false, fuzzy: true, matchedLabel: wcs.text };
+      }
+    }
+  }
+  return { matched: false, fuzzy: false };
+}
+
 /**
  * Deterministic Matching Agent scoring of a marketplace listing for a specific worker.
  */
@@ -256,21 +345,66 @@ export function scoreListingForWorker(job: JobDoc, worker?: WorkerProfileDoc | n
     return {
       score: job.urgency === 'urgent' ? 85 : 72,
       distanceKm: 5,
-      reasonUr: 'آپ کے شہر میں تازہ کھلا کام',
-      reasonEn: 'Fresh open listing in your city',
+      reasonUr: 'تازہ کھلا کام',
+      reasonEn: 'Fresh open listing',
     };
   }
 
   const jobSkills = job.skills && job.skills.length > 0 ? job.skills : [job.skill];
   const matchedSkill = jobSkills.find((s) => worker.skills.includes(s));
-  const skillPts = matchedSkill ? 40 : 8;
+  const workerMappedFromCustom = (worker.customSkills || []).find(
+    (cs) => cs.mappedSkillId && jobSkills.includes(cs.mappedSkillId)
+  );
+  const customMatch = workerMatchesCustomSkill(
+    worker.skills,
+    worker.customSkills,
+    job.customSkills,
+    job.otherSkill
+  );
 
-  const distanceKm = estimateAreaDistanceKm(worker.area, worker.city, job.area, job.city);
-  let proxPts = 5;
-  if (distanceKm <= 4) proxPts = 30;
-  else if (distanceKm <= 8) proxPts = 24;
-  else if (distanceKm <= 15) proxPts = 18;
-  else if (worker.city === job.city) proxPts = 12;
+  let skillPts = 8;
+  if (matchedSkill || customMatch.matched) {
+    skillPts = 40;
+  } else if (workerMappedFromCustom || customMatch.fuzzy) {
+    skillPts = 32;
+  }
+
+  const normWorker = normalizeCityValue(worker.city, worker.province);
+  const normJob = normalizeCityValue(job.city, job.province);
+  const sameCity = normWorker.cityId === normJob.cityId;
+  const sameProvince = normWorker.province === normJob.province;
+
+  const willingScope = worker.willingToWorkIn?.scope || 'home_only';
+  const willingCities = (worker.willingToWorkIn?.cities || []).map((c) => normalizeCityValue(c, worker.province).cityId);
+  const willingToTravelHere =
+    willingScope === 'pakistan' ||
+    (willingScope === 'province' && sameProvince) ||
+    willingCities.includes(normJob.cityId);
+
+  const distanceKm = estimateCityDistanceKm({
+    cityA: worker.city,
+    provinceA: normWorker.province,
+    coordsA: worker.coords,
+    localityA: worker.localityHint,
+    cityB: job.city,
+    provinceB: normJob.province,
+    localityB: job.localityHint,
+  });
+
+  const explicitCityMatch = willingCities.includes(normJob.cityId);
+
+  let proxPts = 4;
+  if (sameCity) {
+    proxPts = distanceKm <= 4 ? 30 : 25;
+  } else if (explicitCityMatch) {
+    proxPts = 22;
+  } else if (sameProvince && (willingScope === 'province' || willingScope === 'pakistan')) {
+    proxPts = 20;
+  } else if (willingScope === 'pakistan') {
+    proxPts = 16;
+  } else if (sameProvince) {
+    proxPts = 14;
+  }
 
   const wageUpper = job.wageMax || job.offeredWage || 0;
   let wagePts = 12;
@@ -297,14 +431,27 @@ export function scoreListingForWorker(job: JobDoc, worker?: WorkerProfileDoc | n
     const sm = getSkillMeta(matchedSkill);
     reasonsUr.push(`آپ کی مہارت (${sm.ur}) سے میل کھاتا ہے`);
     reasonsEn.push(`Matches your ${sm.en} skill`);
+  } else if (customMatch.matchedLabel || workerMappedFromCustom?.text) {
+    const label = customMatch.matchedLabel || workerMappedFromCustom?.text || '';
+    reasonsUr.push(`ہنر (${label}) سے مطابقت رکھتا ہے`);
+    reasonsEn.push(`Matches skill (${label})`);
   }
-  if (distanceKm <= 12) {
-    reasonsUr.push(`تقریباً ${distanceKm} کلومیٹر دور (${job.area})`);
-    reasonsEn.push(`~${distanceKm} km away in ${job.area}`);
-  } else if (worker.city === job.city) {
-    reasonsUr.push(`آپ کے شہر ${job.city} میں`);
-    reasonsEn.push(`In your city (${job.city})`);
+
+  const jobCityUr = getLocalizedCityName(job.city, 'ur', normJob.province);
+  const jobCityEn = getLocalizedCityName(job.city, 'en', normJob.province);
+  if (sameCity) {
+    reasonsUr.push(`آپ کے شہر ${jobCityUr} میں`);
+    reasonsEn.push(`In your city (${jobCityEn})`);
+  } else if (willingToTravelHere) {
+    reasonsUr.push(`آپ کے منتخب کردہ شہر ${jobCityUr} میں`);
+    reasonsEn.push(`Matches your travel city (${jobCityEn})`);
+  } else if (sameProvince) {
+    const provUr = getProvinceLabel(normJob.province, 'ur');
+    const provEn = getProvinceLabel(normJob.province, 'en');
+    reasonsUr.push(`قریبی شہر ${jobCityUr} (${provUr})`);
+    reasonsEn.push(`Same province (${provEn}) · ${jobCityEn}`);
   }
+
   if (wagePts >= 18) {
     reasonsUr.push('اجرت آپ کے معیار کے مطابق ہے');
     reasonsEn.push('Pay fits your expected wage');

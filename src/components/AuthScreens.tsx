@@ -13,9 +13,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { t } from '../../shared/i18n.ts';
-import { CITIES } from '../../shared/taxonomy.ts';
 import { SpeakButton } from './SpeakButton.tsx';
 import { PWAInstallButton } from './PWAControls.tsx';
+import { CityPickerField, type CitySelectionValue } from './ui/CityPicker.tsx';
 import { PinBoxInput, Soundbars, triggerHaptic } from './ui/DesignSystem.tsx';
 import { VoiceInput } from './ui/VoiceField.tsx';
 
@@ -33,13 +33,18 @@ export const AuthScreens: React.FC = () => {
   } = useAuth();
   const [screen, setScreen] = useState<AuthScreenMode>('landing');
 
-  // Shared form fields (unchanged)
+  // Shared form fields
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [businessName, setBusinessName] = useState('');
-  const [city, setCity] = useState<'Karachi' | 'Lahore'>('Karachi');
+  const [citySelection, setCitySelection] = useState<CitySelectionValue>({
+    city: 'Karachi',
+    cityId: 'karachi',
+    province: 'sindh',
+    customCity: null,
+  });
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -102,9 +107,22 @@ export const AuthScreens: React.FC = () => {
       setError(language === 'ur' ? 'دونوں پاس ورڈ ایک جیسے نہیں ہیں۔' : 'Passwords do not match.');
       return;
     }
+    if (!citySelection.city.trim()) {
+      setError(language === 'ur' ? 'براہ کرم اپنا شہر منتخب کریں۔' : 'Please select your city.');
+      return;
+    }
     setSubmitting(true);
     try {
-      await signUpContractor({ name, phone, businessName, city, password });
+      await signUpContractor({
+        name,
+        phone,
+        businessName,
+        city: citySelection.city,
+        cityId: citySelection.cityId,
+        province: citySelection.province,
+        customCity: citySelection.customCity,
+        password,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign up failed');
     } finally {
@@ -122,7 +140,10 @@ export const AuthScreens: React.FC = () => {
         name,
         phone,
         businessName,
-        city,
+        city: citySelection.city,
+        cityId: citySelection.cityId,
+        province: citySelection.province,
+        customCity: citySelection.customCity,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google sign-in failed');
@@ -142,7 +163,11 @@ export const AuthScreens: React.FC = () => {
       {screen === 'landing' && (
         <header className="h-14 px-5 flex items-center justify-between max-w-3xl w-full mx-auto">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Soundbars mode="idle" tone="ocean" size="sm" />
+            <img
+              src="/app-icon.png"
+              alt={t('appName', language)}
+              className="w-8 h-8 object-contain shrink-0"
+            />
             <span className="type-heading text-[#292D3A] truncate whitespace-nowrap">
               {t('appName', language)}
             </span>
@@ -443,31 +468,13 @@ export const AuthScreens: React.FC = () => {
                       placeholder={language === 'ur' ? 'مثلاً المدینہ بلڈرز' : 'e.g. Al-Madina Builders'}
                     />
 
-                    <div className="space-y-2">
-                      <label className="block type-caption font-medium text-[#292D3A]">{t('city', language)}</label>
-                      <div className="grid grid-cols-2 gap-3">
-                        {CITIES.map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setCity(c)}
-                            className={`min-h-[56px] rounded-[16px] type-body font-medium active:scale-[0.98] transition-all ${
-                              city === c
-                                ? 'bg-[#3B1EFF] text-white'
-                                : 'bg-white border border-[#292D3A]/10 text-[#292D3A]'
-                            }`}
-                          >
-                            {c === 'Karachi'
-                              ? language === 'ur'
-                                ? 'کراچی'
-                                : 'Karachi'
-                              : language === 'ur'
-                                ? 'لاہور'
-                                : 'Lahore'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <CityPickerField
+                      label={t('city', language)}
+                      required
+                      value={citySelection}
+                      onChange={setCitySelection}
+                      language={language}
+                    />
                   </>
                 )}
 

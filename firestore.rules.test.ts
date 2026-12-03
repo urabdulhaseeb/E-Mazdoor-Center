@@ -4,7 +4,8 @@ import path from 'node:path';
 
 /**
  * Static & structural security rule verification suite for all invariants
- * documented in security_spec.md (core app + Live Job Marketplace).
+ * documented in security_spec.md (core app, Live Job Marketplace, nationwide cities,
+ * custom skills, and strict address isolation).
  */
 describe('Firestore Security Rules (Security Invariants)', () => {
   const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
@@ -24,7 +25,7 @@ describe('Firestore Security Rules (Security Invariants)', () => {
   });
 
   it('enforces email_verified == true on admin email check (Email Spoofing Test)', () => {
-    expect(rulesText).toContain("request.auth.token.email_verified == true");
+    expect(rulesText).toContain('request.auth.token.email_verified == true');
   });
 
   it('prevents self-assigned admin role on users creation', () => {
@@ -32,9 +33,32 @@ describe('Firestore Security Rules (Security Invariants)', () => {
     expect(rulesText).toContain('incoming().flagged == false');
   });
 
-  it('isolates PII (users & workerProfiles with wageMin) to owner or admin', () => {
+  it('isolates PII & full addresses (users, workerProfiles, contractorProfiles/private, workerDirectory)', () => {
     expect(rulesText).toMatch(/match \/users\/\{uid\}[\s\S]*?allow get: if isValidId\(uid\) && \(isOwner\(uid\) \|\| isAdmin\(\)\);/);
     expect(rulesText).toMatch(/match \/workerProfiles\/\{uid\}[\s\S]*?allow get: if isValidId\(uid\) && \(isOwner\(uid\) \|\| isAdmin\(\)\);/);
+    expect(rulesText).toContain("!data.keys().hasAny(['address', 'addressParts', 'coords', 'wageMin', 'wageMax', 'phone'])");
+    expect(rulesText).toMatch(/match \/private\/\{docId\}[\s\S]*?isOwner\(uid\)/);
+  });
+
+  it('keeps contractor and job public addresses empty unless explicitly marked public and protects jobs/{jobId}/private', () => {
+    expect(rulesText).toContain("data.address.size() == 0 || ('showFullAddress' in data && data.showFullAddress == true)");
+    expect(rulesText).toContain("data.address.size() == 0 || ('showFullAddressPublic' in data && data.showFullAddressPublic == true)");
+    expect(rulesText).toContain('get(/databases/$(database)/documents/jobs/$(jobId)).data.invitedWorkerIds');
+  });
+
+  it('supports nationwide cities without legacy area fields', () => {
+    expect(rulesText).not.toContain("'area'");
+    expect(rulesText).not.toContain("'workerArea'");
+    expect(rulesText).toContain('isValidCityName(data.city)');
+    expect(rulesText).toContain('isValidProvince(');
+    expect(rulesText).toContain("'kp'");
+    expect(rulesText).not.toContain("'kpk'");
+  });
+
+  it('validates customSkills catalog with strict immutable text & +1 usage increments', () => {
+    expect(rulesText).toMatch(/match \/customSkills\/\{skillKey\}[\s\S]*?incoming\(\)\.usageCount == existing\(\)\.usageCount \+ 1/);
+    expect(rulesText).toContain('isValidCustomSkillsList(data.customSkills, 3)');
+    expect(rulesText).toContain('isValidCustomSkillsList(data.customSkills, 2)');
   });
 
   it('restricts job creation to contractors and validates wageMin <= wageMax, headcount 1..50, description <= 1000', () => {

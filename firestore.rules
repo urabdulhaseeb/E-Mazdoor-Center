@@ -50,11 +50,17 @@ service cloud.firestore {
     }
 
     function isValidSkill(s) {
-      return s is string && s in ['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer'];
+      return s is string && s.size() >= 1 && s.size() <= 32 &&
+        s in ['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer'];
     }
 
-    function isValidCity(c) {
-      return c is string && c in ['Karachi', 'Lahore'];
+    function isValidProvince(p) {
+      return p is string && p.size() >= 2 && p.size() <= 20 &&
+        p in ['punjab', 'sindh', 'kp', 'balochistan', 'ict', 'ajk', 'gb'];
+    }
+
+    function isValidCityName(c) {
+      return c is string && c.size() >= 1 && c.size() <= 80;
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -63,6 +69,61 @@ service cloud.firestore {
 
     function isBoundedStringList(arr, maxItems) {
       return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 128));
+    }
+
+    function isValidCustomCity(c) {
+      return c == null || (
+        c is map &&
+        c.keys().hasAll(['name', 'province']) &&
+        c.keys().hasOnly(['name', 'province', 'normalizedKey']) &&
+        isValidString(c.name, 1, 80) &&
+        isValidProvince(c.province) &&
+        (!('normalizedKey' in c) || isValidString(c.normalizedKey, 0, 80))
+      );
+    }
+
+    function isValidCustomSkillEntry(cs) {
+      return cs is map &&
+        cs.keys().hasAll(['id', 'text', 'normalizedKey', 'isCustom']) &&
+        cs.keys().hasOnly(['id', 'text', 'normalizedKey', 'mappedSkillId', 'isCustom']) &&
+        isValidString(cs.id, 1, 64) &&
+        isValidString(cs.text, 1, 40) &&
+        isValidString(cs.normalizedKey, 1, 64) &&
+        cs.isCustom == true &&
+        (!('mappedSkillId' in cs) || isValidSkill(cs.mappedSkillId));
+    }
+
+    function isValidCustomSkillsList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || isValidCustomSkillEntry(arr[0]));
+    }
+
+    function isValidAddressParts(parts) {
+      return parts is map &&
+        parts.keys().hasOnly(['house', 'street', 'block', 'locality', 'landmark']) &&
+        (!('house' in parts) || isValidString(parts.house, 0, 60)) &&
+        (!('street' in parts) || isValidString(parts.street, 0, 80)) &&
+        (!('block' in parts) || isValidString(parts.block, 0, 80)) &&
+        (!('locality' in parts) || isValidString(parts.locality, 0, 80)) &&
+        (!('landmark' in parts) || isValidString(parts.landmark, 0, 120));
+    }
+
+    function isValidCoords(c) {
+      return c == null || (
+        c is map &&
+        c.keys().hasAll(['lat', 'lng']) &&
+        c.keys().hasOnly(['lat', 'lng']) &&
+        c.lat is number && c.lat >= -90 && c.lat <= 90 &&
+        c.lng is number && c.lng >= -180 && c.lng <= 180
+      );
+    }
+
+    function isValidWillingToWorkIn(w) {
+      return w is map &&
+        w.keys().hasAll(['scope', 'cities']) &&
+        w.keys().hasOnly(['scope', 'cities']) &&
+        w.scope is string && w.scope.size() >= 1 && w.scope.size() <= 20 &&
+        w.scope in ['home_only', 'cities', 'province', 'pakistan'] &&
+        isBoundedStringList(w.cities, 3);
     }
 
     function isPartyToDeal(dealId) {
@@ -82,26 +143,42 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'role', 'name', 'phone', 'language', 'flagged', 'flagReason', 'createdAt']) &&
         isValidId(data.uid) &&
         data.uid == uid &&
-        data.role in ['worker', 'contractor', 'admin'] &&
+        data.role is string && data.role.size() <= 20 && data.role in ['worker', 'contractor', 'admin'] &&
         isValidString(data.name, 1, 100) &&
         isValidString(data.phone, 10, 20) &&
-        data.language in ['ur', 'en'] &&
+        data.language is string && data.language.size() <= 10 && data.language in ['ur', 'en'] &&
         data.flagged is bool &&
         (!('flagReason' in data) || isValidString(data.flagReason, 0, 300)) &&
         data.createdAt is timestamp;
     }
 
     function isValidWorkerProfile(data, uid) {
-      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'bookedDates', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'isDemo', 'introTranscript', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'city', 'wageMin', 'wageMax', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'skills', 'customSkills', 'experienceYears',
+          'city', 'cityId', 'province', 'customCity', 'willingToWorkIn',
+          'address', 'addressParts', 'localityHint', 'showLocalityHint', 'coords',
+          'wageMin', 'wageMax', 'availability', 'bookedDates',
+          'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows',
+          'isAvailable', 'flagged', 'isDemo', 'introTranscript', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         data.uid == uid &&
         isValidString(data.displayName, 1, 100) &&
         data.skills is list && data.skills.size() >= 1 && data.skills.size() <= 8 &&
         data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 3)) &&
         data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
-        isValidString(data.area, 1, 100) &&
-        isValidCity(data.city) &&
+        isValidCityName(data.city) &&
+        (!('cityId' in data) || isValidString(data.cityId, 0, 80)) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('customCity' in data) || isValidCustomCity(data.customCity)) &&
+        (!('willingToWorkIn' in data) || isValidWillingToWorkIn(data.willingToWorkIn)) &&
+        (!('address' in data) || isValidString(data.address, 0, 250)) &&
+        (!('addressParts' in data) || isValidAddressParts(data.addressParts)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
+        (!('showLocalityHint' in data) || data.showLocalityHint is bool) &&
+        (!('coords' in data) || isValidCoords(data.coords)) &&
         data.wageMin is number && data.wageMin >= 500 && data.wageMin <= 25000 &&
         data.wageMax is number && data.wageMax >= data.wageMin && data.wageMax <= 30000 &&
         isBoundedStringList(data.availability, 10) &&
@@ -119,16 +196,27 @@ service cloud.firestore {
     }
 
     function isValidWorkerDirectory(data, uid) {
-      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'bookedDates', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'isDemo', 'lastDealId', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'city', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'skills', 'customSkills', 'experienceYears',
+          'city', 'cityId', 'province', 'customCity', 'willingToWorkIn', 'localityHint',
+          'availability', 'bookedDates', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows',
+          'isAvailable', 'flagged', 'isDemo', 'lastDealId', 'updatedAt'
+        ]) &&
+        !data.keys().hasAny(['address', 'addressParts', 'coords', 'wageMin', 'wageMax', 'phone']) &&
         isValidId(data.uid) &&
         data.uid == uid &&
         isValidString(data.displayName, 1, 100) &&
         data.skills is list && data.skills.size() >= 1 && data.skills.size() <= 8 &&
         data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 3)) &&
         data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
-        isValidString(data.area, 1, 100) &&
-        isValidCity(data.city) &&
+        isValidCityName(data.city) &&
+        (!('cityId' in data) || isValidString(data.cityId, 0, 80)) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('customCity' in data) || isValidCustomCity(data.customCity)) &&
+        (!('willingToWorkIn' in data) || isValidWillingToWorkIn(data.willingToWorkIn)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
         isBoundedStringList(data.availability, 10) &&
         (!('bookedDates' in data) || isBoundedStringList(data.bookedDates, 60)) &&
         data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5 &&
@@ -145,12 +233,27 @@ service cloud.firestore {
 
     function isValidContractorProfile(data, uid) {
       return data.keys().hasAll(['uid', 'displayName', 'businessName', 'city', 'avgRating', 'ratingCount', 'jobsPosted', 'jobsCompleted', 'flagged', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'businessName', 'city', 'avgRating', 'ratingCount', 'jobsPosted', 'jobsCompleted', 'flagged', 'lastDealId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'businessName', 'city', 'cityId', 'province', 'customCity',
+          'customSkills', 'address', 'addressParts', 'localityHint', 'showFullAddress',
+          'avgRating', 'ratingCount', 'jobsPosted', 'jobsCompleted', 'flagged', 'lastDealId', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         data.uid == uid &&
         isValidString(data.displayName, 1, 100) &&
         isValidString(data.businessName, 0, 120) &&
-        isValidCity(data.city) &&
+        isValidCityName(data.city) &&
+        (!('cityId' in data) || isValidString(data.cityId, 0, 80)) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('customCity' in data) || isValidCustomCity(data.customCity)) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 3)) &&
+        (!('showFullAddress' in data) || data.showFullAddress is bool) &&
+        (!('address' in data) || (
+          isValidString(data.address, 0, 250) &&
+          (data.address.size() == 0 || ('showFullAddress' in data && data.showFullAddress == true))
+        )) &&
+        (!('addressParts' in data) || isValidAddressParts(data.addressParts)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
         data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5 &&
         data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 100000 &&
         data.jobsPosted is number && data.jobsPosted >= 0 && data.jobsPosted <= 100000 &&
@@ -160,11 +263,25 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPrivateLocation(data, uid) {
+      return data.keys().hasAll(['ownerUid', 'address', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'address', 'addressParts', 'localityHint', 'coords', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == uid &&
+        isValidString(data.address, 0, 250) &&
+        (!('addressParts' in data) || isValidAddressParts(data.addressParts)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
+        (!('coords' in data) || isValidCoords(data.coords)) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidJob(data) {
-      return data.keys().hasAll(['contractorId', 'contractorName', 'skill', 'headcount', 'filledCount', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['contractorId', 'contractorName', 'skill', 'headcount', 'filledCount', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'contractorId', 'contractorName', 'skill', 'headcount', 'filledCount', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt',
-          'title', 'description', 'skills', 'otherSkill', 'durationValue', 'durationUnit', 'startDate', 'landmark',
+          'contractorId', 'contractorName', 'skill', 'headcount', 'filledCount',
+          'city', 'cityId', 'province', 'customCity', 'address', 'addressParts', 'localityHint', 'showFullAddressPublic',
+          'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt',
+          'title', 'description', 'skills', 'customSkills', 'otherSkill', 'durationValue', 'durationUnit', 'startDate', 'landmark',
           'wageType', 'wageMin', 'wageMax', 'extras', 'urgency', 'imageCount', 'coverThumb',
           'viewsCount', 'interestedCount', 'expiresAt', 'editedAt', 'riskFlag', 'riskReason',
           'contractorRating', 'contractorJobsCompleted', 'contractorVerified', 'isDemo'
@@ -174,42 +291,66 @@ service cloud.firestore {
         isValidSkill(data.skill) &&
         data.headcount is number && data.headcount >= 1 && data.headcount <= 50 &&
         data.filledCount is number && data.filledCount >= 0 && data.filledCount <= data.headcount &&
-        isValidString(data.area, 1, 100) &&
-        isValidCity(data.city) &&
+        isValidCityName(data.city) &&
+        (!('cityId' in data) || isValidString(data.cityId, 0, 80)) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('customCity' in data) || isValidCustomCity(data.customCity)) &&
+        (!('showFullAddressPublic' in data) || data.showFullAddressPublic is bool) &&
+        (!('address' in data) || (
+          isValidString(data.address, 0, 250) &&
+          (data.address.size() == 0 || ('showFullAddressPublic' in data && data.showFullAddressPublic == true))
+        )) &&
+        (!('addressParts' in data) || isValidAddressParts(data.addressParts)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
         isValidString(data.date, 8, 20) &&
         isValidString(data.startTime, 3, 20) &&
         data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
         data.offeredWage is number && data.offeredWage >= 1 && data.offeredWage <= 500000 &&
         isValidString(data.notes, 0, 1000) &&
         isBoundedStringList(data.invitedWorkerIds, 50) &&
+        data.status is string && data.status.size() <= 30 &&
         data.status in ['draft', 'open', 'matching', 'partially_filled', 'paused', 'filled', 'completed', 'closed', 'expired', 'hidden', 'cancelled'] &&
         (!('title' in data) || isValidString(data.title, 0, 140)) &&
         (!('description' in data) || isValidString(data.description, 0, 1000)) &&
         (!('skills' in data) || (data.skills is list && data.skills.size() <= 8 && data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']))) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 2)) &&
         (!('otherSkill' in data) || isValidString(data.otherSkill, 0, 80)) &&
         (!('durationValue' in data) || (data.durationValue is number && data.durationValue >= 1 && data.durationValue <= 90)) &&
-        (!('durationUnit' in data) || data.durationUnit in ['one_day', 'day', 'week', 'month']) &&
+        (!('durationUnit' in data) || (data.durationUnit is string && data.durationUnit.size() <= 20 && data.durationUnit in ['one_day', 'day', 'week', 'month'])) &&
         (!('startDate' in data) || isValidString(data.startDate, 8, 20)) &&
         (!('landmark' in data) || isValidString(data.landmark, 0, 140)) &&
-        (!('wageType' in data) || data.wageType in ['daily', 'hourly', 'fixed']) &&
+        (!('wageType' in data) || (data.wageType is string && data.wageType.size() <= 20 && data.wageType in ['daily', 'hourly', 'fixed'])) &&
         (!('wageMin' in data) || (data.wageMin is number && data.wageMin >= 1 && data.wageMin <= 500000)) &&
         (!('wageMax' in data) || (data.wageMax is number && data.wageMax >= 1 && data.wageMax <= 500000)) &&
         (!('wageMin' in data && 'wageMax' in data) || data.wageMin <= data.wageMax) &&
         (!('extras' in data) || (data.extras is map && data.extras.keys().hasOnly(['meals', 'transport', 'tools', 'accommodation']))) &&
-        (!('urgency' in data) || data.urgency in ['standard', 'urgent']) &&
+        (!('urgency' in data) || (data.urgency is string && data.urgency.size() <= 20 && data.urgency in ['standard', 'urgent'])) &&
         (!('imageCount' in data) || (data.imageCount is number && data.imageCount >= 0 && data.imageCount <= 4)) &&
         (!('coverThumb' in data) || isValidString(data.coverThumb, 0, 60000)) &&
         (!('viewsCount' in data) || (data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 1000000)) &&
         (!('interestedCount' in data) || (data.interestedCount is number && data.interestedCount >= 0 && data.interestedCount <= 100000)) &&
         (!('expiresAt' in data) || isValidString(data.expiresAt, 0, 40)) &&
         (!('editedAt' in data) || isValidString(data.editedAt, 0, 40)) &&
-        (!('riskFlag' in data) || data.riskFlag in ['none', 'low', 'medium', 'high']) &&
+        (!('riskFlag' in data) || (data.riskFlag is string && data.riskFlag.size() <= 20 && data.riskFlag in ['none', 'low', 'medium', 'high'])) &&
         (!('riskReason' in data) || isValidString(data.riskReason, 0, 300)) &&
         (!('contractorRating' in data) || (data.contractorRating is number && data.contractorRating >= 0 && data.contractorRating <= 5)) &&
         (!('contractorJobsCompleted' in data) || (data.contractorJobsCompleted is number && data.contractorJobsCompleted >= 0 && data.contractorJobsCompleted <= 100000)) &&
         (!('contractorVerified' in data) || data.contractorVerified is bool) &&
         (!('isDemo' in data) || data.isDemo is bool) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobPrivateLocation(data, jobId) {
+      return data.keys().hasAll(['jobId', 'contractorId', 'address', 'updatedAt']) &&
+        data.keys().hasOnly(['jobId', 'contractorId', 'address', 'addressParts', 'localityHint', 'coords', 'updatedAt']) &&
+        isValidId(data.jobId) &&
+        data.jobId == jobId &&
+        isValidId(data.contractorId) &&
+        isValidString(data.address, 0, 250) &&
+        (!('addressParts' in data) || isValidAddressParts(data.addressParts)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
+        (!('coords' in data) || isValidCoords(data.coords)) &&
         data.updatedAt is timestamp;
     }
 
@@ -225,26 +366,48 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidCustomSkillCatalog(data, skillKey) {
+      return data.keys().hasAll(['id', 'text', 'normalizedKey', 'usageCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'text', 'normalizedKey', 'mappedSkillId', 'usageCount', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == skillKey &&
+        isValidString(data.text, 1, 40) &&
+        isValidString(data.normalizedKey, 1, 64) &&
+        data.normalizedKey == skillKey &&
+        (!('mappedSkillId' in data) || isValidSkill(data.mappedSkillId)) &&
+        data.usageCount is number && data.usageCount >= 1 && data.usageCount <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidApplication(data) {
-      return data.keys().hasAll(['jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerArea', 'workerCity', 'workerRating', 'workerJobsCompleted', 'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerArea', 'workerCity', 'workerRating', 'workerJobsCompleted', 'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'conversationId', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerCity', 'workerRating', 'workerJobsCompleted', 'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerCustomSkills',
+          'workerCity', 'workerProvince', 'workerLocalityHint', 'workerRating', 'workerJobsCompleted',
+          'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn',
+          'distanceKm', 'conversationId', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.jobId) &&
         isValidString(data.jobTitle, 1, 140) &&
         isValidId(data.workerId) &&
         isValidString(data.workerName, 1, 100) &&
         data.workerSkills is list && data.workerSkills.size() <= 8 &&
-        isValidString(data.workerArea, 0, 100) &&
-        isValidCity(data.workerCity) &&
+        (!('workerCustomSkills' in data) || isValidCustomSkillsList(data.workerCustomSkills, 3)) &&
+        isValidCityName(data.workerCity) &&
+        (!('workerProvince' in data) || isValidProvince(data.workerProvince)) &&
+        (!('workerLocalityHint' in data) || isValidString(data.workerLocalityHint, 0, 80)) &&
         data.workerRating is number && data.workerRating >= 0 && data.workerRating <= 5 &&
         data.workerJobsCompleted is number && data.workerJobsCompleted >= 0 && data.workerJobsCompleted <= 100000 &&
         isValidId(data.contractorId) &&
         isValidString(data.contractorName, 1, 100) &&
         isValidString(data.message, 0, 500) &&
+        data.status is string && data.status.size() <= 30 &&
         data.status in ['interested', 'shortlisted', 'declined', 'withdrawn', 'offered', 'hired'] &&
         data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
         isValidString(data.matchReasonUr, 0, 300) &&
         isValidString(data.matchReasonEn, 0, 300) &&
-        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 2000 &&
+        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 5000 &&
         (!('conversationId' in data) || isValidId(data.conversationId)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -256,6 +419,7 @@ service cloud.firestore {
         isValidId(data.jobId) &&
         isValidString(data.jobTitle, 1, 140) &&
         isValidString(data.jobWageSummary, 1, 100) &&
+        data.jobStatus is string && data.jobStatus.size() <= 30 &&
         data.jobStatus in ['draft', 'open', 'matching', 'partially_filled', 'paused', 'filled', 'completed', 'closed', 'expired', 'hidden', 'cancelled'] &&
         data.participants is list && data.participants.size() == 2 &&
         isValidId(data.workerId) &&
@@ -267,7 +431,7 @@ service cloud.firestore {
         isValidString(data.lastMessage, 0, 500) &&
         data.lastMessageAt is timestamp &&
         data.unreadCounts is map &&
-        data.status in ['active', 'blocked', 'closed'] &&
+        data.status is string && data.status.size() <= 20 && data.status in ['active', 'blocked', 'closed'] &&
         (!('blockedBy' in data) || isValidId(data.blockedBy)) &&
         (!('sharedPhones' in data) || (data.sharedPhones is map && data.sharedPhones.keys().hasOnly(['worker', 'contractor']))) &&
         (!('messageCount' in data) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000)) &&
@@ -283,9 +447,9 @@ service cloud.firestore {
         data.conversationId == conversationId &&
         data.participants is list && data.participants.size() == 2 &&
         isValidId(data.senderId) &&
-        data.senderRole in ['worker', 'contractor', 'system'] &&
+        data.senderRole is string && data.senderRole.size() <= 20 && data.senderRole in ['worker', 'contractor', 'system'] &&
         isValidString(data.text, 1, 500) &&
-        data.type in ['text', 'system'] &&
+        data.type is string && data.type.size() <= 20 && data.type in ['text', 'system'] &&
         (!('masked' in data) || data.masked is bool) &&
         (!('flagged' in data) || data.flagged is bool) &&
         isBoundedStringList(data.readBy, 5) &&
@@ -304,25 +468,32 @@ service cloud.firestore {
       return data.keys().hasAll(['reporterId', 'targetType', 'targetId', 'reason', 'status', 'createdAt']) &&
         data.keys().hasOnly(['reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt']) &&
         isValidId(data.reporterId) &&
-        data.targetType in ['job', 'user', 'conversation'] &&
+        data.targetType is string && data.targetType.size() <= 30 && data.targetType in ['job', 'user', 'conversation'] &&
         isValidId(data.targetId) &&
         isValidString(data.reason, 1, 200) &&
         (!('details' in data) || isValidString(data.details, 0, 500)) &&
-        data.status in ['open', 'reviewed', 'dismissed'] &&
+        data.status is string && data.status.size() <= 20 && data.status in ['open', 'reviewed', 'dismissed'] &&
         data.createdAt is timestamp;
     }
 
     function isValidOffer(data) {
-      return data.keys().hasAll(['jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'isDemoWorker', 'status', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'customSkills',
+          'city', 'province', 'address', 'localityHint', 'date', 'startTime', 'durationDays', 'offeredWage',
+          'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'isDemoWorker', 'status', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.jobId) &&
         isValidId(data.workerId) &&
         isValidString(data.workerName, 1, 100) &&
         isValidId(data.contractorId) &&
         isValidString(data.contractorName, 1, 100) &&
         isValidSkill(data.skill) &&
-        isValidString(data.area, 1, 100) &&
-        isValidCity(data.city) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 2)) &&
+        isValidCityName(data.city) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('address' in data) || isValidString(data.address, 0, 250)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
         isValidString(data.date, 8, 20) &&
         isValidString(data.startTime, 3, 20) &&
         data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
@@ -330,16 +501,19 @@ service cloud.firestore {
         data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
         isValidString(data.matchReasonUr, 0, 300) &&
         isValidString(data.matchReasonEn, 0, 300) &&
-        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 2000 &&
+        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 5000 &&
         (!('isDemoWorker' in data) || data.isDemoWorker is bool) &&
-        data.status in ['invited', 'negotiating', 'accepted', 'declined', 'expired', 'no_deal'] &&
+        data.status is string && data.status.size() <= 20 && data.status in ['invited', 'negotiating', 'accepted', 'declined', 'expired', 'no_deal'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidDeal(data) {
-      return data.keys().hasAll(['jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt']) &&
-        data.keys().hasOnly(['jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt']) &&
+      return data.keys().hasAll(['jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'city', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'customSkills',
+          'city', 'province', 'address', 'localityHint', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt'
+        ]) &&
         isValidId(data.jobId) &&
         isValidId(data.offerId) &&
         isValidId(data.workerId) &&
@@ -347,15 +521,18 @@ service cloud.firestore {
         isValidId(data.contractorId) &&
         isValidString(data.contractorName, 1, 100) &&
         isValidSkill(data.skill) &&
-        isValidString(data.area, 1, 100) &&
-        isValidCity(data.city) &&
+        (!('customSkills' in data) || isValidCustomSkillsList(data.customSkills, 2)) &&
+        isValidCityName(data.city) &&
+        (!('province' in data) || isValidProvince(data.province)) &&
+        (!('address' in data) || isValidString(data.address, 0, 250)) &&
+        (!('localityHint' in data) || isValidString(data.localityHint, 0, 80)) &&
         isValidString(data.date, 8, 20) &&
         isValidString(data.startTime, 3, 20) &&
         data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
         data.finalWage is number && data.finalWage >= 500 && data.finalWage <= 500000 &&
         data.terms is map &&
         data.terms.keys().hasOnly(['startTime', 'mealIncluded', 'transportIncluded', 'notes']) &&
-        data.status in ['confirmed', 'in_progress', 'completed', 'disputed', 'cancelled'] &&
+        data.status is string && data.status.size() <= 20 && data.status in ['confirmed', 'in_progress', 'completed', 'disputed', 'cancelled'] &&
         data.lockedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -375,7 +552,7 @@ service cloud.firestore {
         data.contractorAccepted is bool &&
         data.terms is map &&
         data.rounds is list && data.rounds.size() <= 20 &&
-        data.status in ['active', 'confirmed', 'no_deal', 'declined'] &&
+        data.status is string && data.status.size() <= 20 && data.status in ['active', 'confirmed', 'no_deal', 'declined'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -387,10 +564,10 @@ service cloud.firestore {
         isValidId(data.fromUid) &&
         isValidId(data.toUid) &&
         data.fromUid != data.toUid &&
-        data.fromRole in ['worker', 'contractor'] &&
+        data.fromRole is string && data.fromRole.size() <= 20 && data.fromRole in ['worker', 'contractor'] &&
         data.stars is number && data.stars >= 1 && data.stars <= 5 &&
         isValidString(data.comment, 0, 500) &&
-        data.sentiment in ['positive', 'neutral', 'negative', 'abusive'] &&
+        data.sentiment is string && data.sentiment.size() <= 20 && data.sentiment in ['positive', 'neutral', 'negative', 'abusive'] &&
         data.flaggedLanguage is bool &&
         data.createdAt is timestamp;
     }
@@ -405,7 +582,7 @@ service cloud.firestore {
         data.statements is list && data.statements.size() >= 1 && data.statements.size() <= 10 &&
         isValidString(data.summary, 0, 1000) &&
         isValidString(data.resolution, 0, 1000) &&
-        data.status in ['open', 'awaiting_other_party', 'resolved', 'escalated'] &&
+        data.status is string && data.status.size() <= 30 && data.status in ['open', 'awaiting_other_party', 'resolved', 'escalated'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -415,6 +592,7 @@ service cloud.firestore {
         data.keys().hasOnly(['toUid', 'fromUid', 'type', 'titleUr', 'titleEn', 'messageUr', 'messageEn', 'relatedId', 'read', 'ttsSpoken', 'createdAt']) &&
         isValidId(data.toUid) &&
         isValidId(data.fromUid) &&
+        data.type is string && data.type.size() <= 30 &&
         data.type in ['offer', 'negotiation', 'deal_confirmed', 'no_deal', 'rating_due', 'dispute', 'flag', 'message', 'applicant', 'urgent_job', 'job_updated', 'listing_filled', 'listing_expiring'] &&
         isValidString(data.titleUr, 1, 150) &&
         isValidString(data.titleEn, 1, 150) &&
@@ -451,7 +629,7 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // 2. workerProfiles (Contains private wageMin — strictly owner or admin)
+    // 2. workerProfiles (Contains private wageMin, full address & coords — strictly owner or admin)
     match /workerProfiles/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -464,14 +642,19 @@ service cloud.firestore {
         (
           isOwner(uid) &&
           incoming().flagged == existing().flagged &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'bookedDates', 'isAvailable', 'introTranscript', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'skills', 'customSkills', 'experienceYears',
+            'city', 'cityId', 'province', 'customCity', 'willingToWorkIn',
+            'address', 'addressParts', 'localityHint', 'showLocalityHint', 'coords',
+            'wageMin', 'wageMax', 'availability', 'bookedDates', 'isAvailable', 'introTranscript', 'updatedAt'
+          ]) &&
           incoming().updatedAt == request.time
         )
       );
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // 3. workerDirectory (Public matching view — NO wageMin, NO phone)
+    // 3. workerDirectory (Public matching view — NO wageMin, NO phone, NO full address, NO coords)
     match /workerDirectory/{uid} {
       allow get: if isValidId(uid) && isSignedIn();
       allow list: if isSignedIn() && (resource.data.flagged == false || resource.data.uid == request.auth.uid || isAdmin());
@@ -484,7 +667,11 @@ service cloud.firestore {
         (
           isOwner(uid) &&
           incoming().flagged == existing().flagged &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'bookedDates', 'isAvailable', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'skills', 'customSkills', 'experienceYears',
+            'city', 'cityId', 'province', 'customCity', 'willingToWorkIn', 'localityHint',
+            'availability', 'bookedDates', 'isAvailable', 'updatedAt'
+          ]) &&
           incoming().updatedAt == request.time
         ) ||
         (
@@ -498,7 +685,7 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // 4. contractorProfiles (No phone PII)
+    // 4. contractorProfiles (Public business profile; private location isolated in subcollection unless showFullAddress == true)
     match /contractorProfiles/{uid} {
       allow get: if isValidId(uid) && isSignedIn();
       allow list: if isAdmin();
@@ -511,7 +698,11 @@ service cloud.firestore {
         (
           isOwner(uid) &&
           incoming().flagged == existing().flagged &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'businessName', 'city', 'jobsPosted', 'jobsCompleted', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'businessName', 'city', 'cityId', 'province', 'customCity',
+            'customSkills', 'address', 'addressParts', 'localityHint', 'showFullAddress',
+            'jobsPosted', 'jobsCompleted', 'updatedAt'
+          ]) &&
           incoming().updatedAt == request.time
         ) ||
         (
@@ -523,6 +714,17 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(uid) && isAdmin();
+
+      // 4b. contractorProfiles/{uid}/private/{docId} (Strictly owner or admin)
+      match /private/{docId} {
+        allow get: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create, update: if isValidId(uid) && isValidId(docId) && isSignedIn() && isValidPrivateLocation(incoming(), uid) && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().updatedAt == request.time)
+        );
+        allow delete: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isAdmin());
+      }
     }
 
     // 5. jobs (Open listings readable by signed-in users for Explore; drafts/hidden/closed scoped to owner/invited/admin)
@@ -559,7 +761,8 @@ service cloud.firestore {
           incoming().contractorId == existing().contractorId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'description', 'skill', 'skills', 'otherSkill', 'headcount', 'area', 'city', 'landmark',
+            'title', 'description', 'skill', 'skills', 'customSkills', 'otherSkill', 'headcount',
+            'city', 'cityId', 'province', 'customCity', 'address', 'addressParts', 'localityHint', 'showFullAddressPublic', 'landmark',
             'date', 'startDate', 'startTime', 'durationDays', 'durationValue', 'durationUnit',
             'offeredWage', 'wageType', 'wageMin', 'wageMax', 'extras', 'urgency',
             'imageCount', 'coverThumb', 'expiresAt', 'editedAt', 'riskFlag', 'riskReason',
@@ -641,6 +844,59 @@ service cloud.firestore {
           existing().contractorId == request.auth.uid || isAdmin()
         );
       }
+
+      // 5c. jobs/{jobId}/private/{docId} (Master Gate: strictly contractor, invited workers, or public-address listings)
+      match /private/{docId} {
+        allow get: if isValidId(jobId) && isValidId(docId) && isSignedIn() && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/jobs/$(jobId)) &&
+            (
+              get(/databases/$(database)/documents/jobs/$(jobId)).data.contractorId == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/jobs/$(jobId)).data.invitedWorkerIds ||
+              get(/databases/$(database)/documents/jobs/$(jobId)).data.showFullAddressPublic == true
+            )
+          )
+        );
+        allow list: if isValidId(jobId) && isSignedIn() && (
+          resource.data.contractorId == request.auth.uid || isAdmin()
+        );
+        allow create, update: if isValidId(jobId) && isValidId(docId) && isSignedIn() && isValidJobPrivateLocation(incoming(), jobId) && (
+          isAdmin() ||
+          (
+            incoming().contractorId == request.auth.uid &&
+            incoming().updatedAt == request.time &&
+            exists(/databases/$(database)/documents/jobs/$(jobId)) &&
+            get(/databases/$(database)/documents/jobs/$(jobId)).data.contractorId == request.auth.uid
+          )
+        );
+        allow delete: if isValidId(jobId) && isValidId(docId) && isSignedIn() && (
+          existing().contractorId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    // 5d. customSkills (Deduplicated user-defined skill catalog with +1 atomic increments)
+    match /customSkills/{skillKey} {
+      allow get: if isValidId(skillKey) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.usageCount >= 1;
+      allow create: if isValidId(skillKey) && isSignedIn() && isValidCustomSkillCatalog(incoming(), skillKey) &&
+        incoming().usageCount == 1 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(skillKey) && isSignedIn() && isValidCustomSkillCatalog(incoming(), skillKey) && (
+        isAdmin() ||
+        (
+          incoming().id == existing().id &&
+          incoming().text == existing().text &&
+          incoming().normalizedKey == existing().normalizedKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().usageCount == existing().usageCount + 1 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'mappedSkillId', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(skillKey) && isAdmin();
     }
 
     // 6. applications (1 per worker per job; worker creates/withdraws, contractor shortlists/declines/offers)

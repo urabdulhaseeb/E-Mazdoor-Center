@@ -1,7 +1,40 @@
+import type { ProvinceId } from './cities.ts';
 import type { SkillId } from './taxonomy.ts';
 
-export type UserRole = 'worker' | 'contractor' | 'admin';
+export type UserRole = 'worker' | 'contractor';
 export type AppLanguage = 'ur' | 'en';
+
+export interface CustomCityInfo {
+  name: string;
+  province: ProvinceId;
+  normalizedKey?: string;
+}
+
+export interface CustomSkillEntry {
+  id: string;
+  text: string;
+  normalizedKey: string;
+  mappedSkillId?: SkillId;
+  isCustom: true;
+}
+
+export interface AddressParts {
+  house?: string;
+  street?: string;
+  block?: string;
+  locality?: string;
+  landmark?: string;
+}
+
+export interface GeoCoords {
+  lat: number;
+  lng: number;
+}
+
+export interface WillingToWorkIn {
+  scope: 'home_only' | 'cities' | 'province' | 'pakistan';
+  cities: string[]; // up to 3 extra city names/IDs
+}
 
 export interface UserDoc {
   uid: string;
@@ -18,9 +51,18 @@ export interface WorkerProfileDoc {
   uid: string;
   displayName: string;
   skills: SkillId[];
+  customSkills?: CustomSkillEntry[];
   experienceYears: number;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  willingToWorkIn?: WillingToWorkIn;
+  address?: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  showLocalityHint?: boolean;
+  coords?: GeoCoords | null;
   wageMin: number;
   wageMax: number;
   availability: string[]; // e.g., ['Mon','Tue','Wed','Thu','Fri','Sat'] or ['daily']
@@ -37,14 +79,19 @@ export interface WorkerProfileDoc {
   updatedAt?: unknown;
 }
 
-/** Public-safe worker profile for matching (NEVER contains private wageMin or phone!) */
+/** Public-safe worker profile for matching (NEVER contains private wageMin, phone, full address, or exact coords!) */
 export interface PublicWorkerCard {
   uid: string;
   displayName: string;
   skills: SkillId[];
+  customSkills?: CustomSkillEntry[];
   experienceYears: number;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  willingToWorkIn?: WillingToWorkIn;
+  localityHint?: string; // Included ONLY when worker enabled showLocalityHint
   wageBandHint?: string; // e.g., "Rs 2,500–3,800" range hint or omitted
   availability: string[];
   bookedDates?: string[];
@@ -62,12 +109,29 @@ export interface ContractorProfileDoc {
   uid: string;
   displayName: string;
   businessName: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  customSkills?: CustomSkillEntry[];
+  address?: string; // Public ONLY if showFullAddress === true
+  addressParts?: AddressParts;
+  localityHint?: string;
+  showFullAddress?: boolean;
   avgRating: number;
   ratingCount: number;
   jobsPosted: number;
   jobsCompleted: number;
   flagged: boolean;
+  updatedAt?: unknown;
+}
+
+export interface PrivateLocationDoc {
+  ownerUid: string;
+  address: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  coords?: GeoCoords | null;
   updatedAt?: unknown;
 }
 
@@ -105,8 +169,14 @@ export interface JobDoc {
   skill: SkillId;
   headcount: number;
   filledCount: number;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  cityId?: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  address?: string; // Public ONLY when showFullAddressPublic === true; otherwise fetched via authorized private/location or offer/deal
+  addressParts?: AddressParts;
+  localityHint?: string;
+  showFullAddressPublic?: boolean;
   date: string; // YYYY-MM-DD
   startTime: string; // e.g. "08:00"
   durationDays: number;
@@ -116,10 +186,11 @@ export interface JobDoc {
   status: JobStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
-  // Marketplace extensions (optional for legacy jobs)
+  // Marketplace extensions
   title?: string;
   description?: string;
   skills?: SkillId[];
+  customSkills?: CustomSkillEntry[];
   otherSkill?: string;
   durationValue?: number;
   durationUnit?: JobDurationUnit;
@@ -135,14 +206,24 @@ export interface JobDoc {
   demoImages?: string[];
   viewsCount?: number;
   interestedCount?: number;
-  expiresAt?: string; // ISO string for reliable expiry checks
-  editedAt?: string; // ISO string when edited after publish
+  expiresAt?: string;
+  editedAt?: string;
   riskFlag?: RiskFlagLevel;
   riskReason?: string;
   contractorRating?: number;
   contractorJobsCompleted?: number;
   contractorVerified?: boolean;
   isDemo?: boolean;
+}
+
+export interface JobPrivateLocationDoc {
+  jobId: string;
+  contractorId: string;
+  address: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  coords?: GeoCoords | null;
+  updatedAt?: unknown;
 }
 
 export interface JobImageDoc {
@@ -170,8 +251,10 @@ export interface ApplicationDoc {
   workerId: string;
   workerName: string;
   workerSkills: SkillId[];
-  workerArea: string;
-  workerCity: 'Karachi' | 'Lahore';
+  workerCustomSkills?: CustomSkillEntry[];
+  workerCity: string;
+  workerProvince?: ProvinceId;
+  workerLocalityHint?: string;
   workerRating: number;
   workerJobsCompleted: number;
   contractorId: string;
@@ -266,8 +349,11 @@ export interface OfferDoc {
   contractorId: string;
   contractorName: string;
   skill: SkillId;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  customSkills?: CustomSkillEntry[];
+  city: string;
+  province?: ProvinceId;
+  address?: string; // Revealed to the invited worker in the offer!
+  localityHint?: string;
   date: string;
   startTime: string;
   durationDays: number;
@@ -300,8 +386,11 @@ export interface DealDoc {
   contractorId: string;
   contractorName: string;
   skill: SkillId;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  customSkills?: CustomSkillEntry[];
+  city: string;
+  province?: ProvinceId;
+  address?: string;
+  localityHint?: string;
   date: string;
   startTime: string;
   durationDays: number;

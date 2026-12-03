@@ -8,8 +8,10 @@ import {
   Clock,
   Flag,
   Home,
+  Lock,
   MapPin,
   MessageCircle,
+  Navigation,
   Share2,
   ShieldCheck,
   Sparkles,
@@ -27,7 +29,8 @@ import type {
   JobDoc,
   WorkerProfileDoc,
 } from '../../../shared/types.ts';
-import { getSkillLabel } from '../../../shared/taxonomy.ts';
+import { getLocalizedCityName, getSkillLabel } from '../../../shared/taxonomy.ts';
+import { t } from '../../../shared/i18n.ts';
 import {
   formatDurationLabel,
   formatRelativeTime,
@@ -41,6 +44,7 @@ import {
   getOrCreateMarketplaceConversation,
   incrementJobViewCount,
   loadJobImages,
+  loadJobPrivateLocation,
   withdrawJobApplication,
 } from '../../lib/firestoreData.ts';
 import { SpeakButton } from '../SpeakButton.tsx';
@@ -52,6 +56,7 @@ import {
   triggerHaptic,
 } from '../ui/DesignSystem.tsx';
 import { VoiceTextarea } from '../ui/VoiceField.tsx';
+import { SkillBadgeList } from '../ui/SkillPicker.tsx';
 
 interface JobDetailViewProps {
   job: JobDoc;
@@ -109,13 +114,23 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0].en);
   const [reportDetails, setReportDetails] = useState('');
   const [reporting, setReporting] = useState(false);
+  const [revealedAddress, setRevealedAddress] = useState<string>(job.address || '');
 
   const fit = useMemo(() => scoreListingForWorker(job, workerProfile), [job, workerProfile]);
   const skills = job.skills?.length ? job.skills : [job.skill];
-  const title = job.title?.trim() || `${getSkillLabel(job.skill, language)} — ${job.area}`;
+  const localizedCity = getLocalizedCityName(job.city, language, job.province);
+  const locationSummary = job.localityHint ? `${job.localityHint}, ${localizedCity}` : localizedCity;
+  const title = job.title?.trim() || `${getSkillLabel(job.skill, language)} — ${locationSummary}`;
   const isApplied = Boolean(existingApplication && existingApplication.status !== 'withdrawn');
+  const canSeePrivateAddress = Boolean(
+    job.showFullAddressPublic ||
+      job.contractorId === currentUid ||
+      job.invitedWorkerIds?.includes(currentUid) ||
+      existingApplication?.status === 'offered' ||
+      existingApplication?.status === 'hired'
+  );
 
-  // Record view count & lazy-load full-res images from subcollection
+  // Record view count, lazy-load full-res images & private site address if authorized
   useEffect(() => {
     void incrementJobViewCount(job);
     if (!job.isDemo && (job.imageCount || 0) > 0) {
@@ -123,12 +138,21 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
         if (imgs.length > 0) setGallery(imgs.map((i) => i.dataUrl));
       });
     }
-  }, [job]);
+    if (!job.isDemo && !job.address && canSeePrivateAddress) {
+      void loadJobPrivateLocation(job.id).then((priv) => {
+        if (priv?.address) setRevealedAddress(priv.address);
+      });
+    } else if (job.address) {
+      setRevealedAddress(job.address);
+    }
+  }, [job, canSeePrivateAddress]);
+
+  const effectiveAddress = canSeePrivateAddress ? revealedAddress || job.address || '' : '';
 
   const ttsSummary =
     language === 'ur'
-      ? `${title}۔ اجرت ${formatWageRange(job, 'ur')}۔ علاقہ ${job.area}، ${job.city}۔ تاریخ ${job.startDate || job.date}۔ ${job.description || job.notes || ''}`
-      : `${title}. Pay ${formatWageRange(job, 'en')}. Area ${job.area}, ${job.city}. Start ${job.startDate || job.date}. ${job.description || job.notes || ''}`;
+      ? `${title}۔ اجرت ${formatWageRange(job, 'ur')}۔ شہر ${locationSummary}۔ تاریخ ${job.startDate || job.date}۔ ${job.description || job.notes || ''}`
+      : `${title}. Pay ${formatWageRange(job, 'en')}. City ${locationSummary}. Start ${job.startDate || job.date}. ${job.description || job.notes || ''}`;
 
   const handleConfirmInterest = async () => {
     setSubmitting(true);
@@ -149,9 +173,14 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
         uid: currentUid,
         displayName: currentName,
         skills: [job.skill],
+        customSkills: [],
         experienceYears: 1,
-        area: job.area,
         city: job.city,
+        cityId: job.cityId,
+        province: job.province,
+        customCity: job.customCity,
+        localityHint: '',
+        showLocalityHint: false,
         wageMin: job.wageMin || job.offeredWage,
         wageMax: job.wageMax || job.offeredWage,
         availability: ['daily'],
@@ -193,8 +222,10 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
           workerId: currentUid,
           workerName: currentName,
           workerSkills: workerSnapshot.skills,
-          workerArea: workerSnapshot.area,
+          workerCustomSkills: workerSnapshot.customSkills,
           workerCity: workerSnapshot.city,
+          workerProvince: workerSnapshot.province,
+          workerLocalityHint: workerSnapshot.showLocalityHint ? workerSnapshot.localityHint : '',
           workerRating: workerSnapshot.avgRating,
           workerJobsCompleted: workerSnapshot.jobsCompleted,
           contractorId: job.contractorId,
@@ -293,7 +324,7 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
   };
 
   const handleShare = async () => {
-    const shareText = `${title} — ${formatWageRange(job, language)} (${job.area}, ${job.city})`;
+    const shareText = `${title} — ${formatWageRange(job, language)} (${locationSummary})`;
     try {
       if (navigator.share) {
         await navigator.share({ title, text: shareText });
@@ -399,30 +430,42 @@ export const JobDetailView: React.FC<JobDetailViewProps> = ({
         </div>
 
         {/* Skills */}
-        <div className="flex flex-wrap gap-2">
-          {skills.map((sk) => (
-            <span key={sk} className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium">
-              {getSkillLabel(sk, language)}
-            </span>
-          ))}
-          {job.otherSkill && (
-            <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium">
-              {job.otherSkill}
-            </span>
-          )}
-        </div>
+        <SkillBadgeList
+          skills={skills}
+          customSkills={job.customSkills}
+          otherSkill={job.otherSkill}
+          language={language}
+        />
 
         {/* Core Logistics Grid */}
         <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#292D3A]/10 type-caption">
-          <div className="p-3 rounded-[14px] bg-[#D7E8FA]/35 space-y-0.5">
+          <div className="p-3 rounded-[14px] bg-[#D7E8FA]/35 space-y-1">
             <div className="text-[#292D3A]/60 inline-flex items-center gap-1">
               <MapPin className="w-3.5 h-3.5 text-[#3B1EFF]" />
-              <span>{language === 'ur' ? 'جگہ' : 'Location'}</span>
+              <span>{t('cityLabel', language)}</span>
             </div>
             <div className="font-medium text-[#292D3A]">
-              {job.area}, {job.city}
+              {locationSummary}
             </div>
-            {job.landmark && <div className="text-[#292D3A]/65">{job.landmark}</div>}
+            {effectiveAddress ? (
+              <div className="space-y-1 pt-0.5">
+                <p className="text-[#292D3A]/80 leading-snug">{effectiveAddress}</p>
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${effectiveAddress}, ${job.city}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[#3B1EFF] font-medium underline"
+                >
+                  <Navigation className="w-3 h-3" />
+                  <span>{t('directionsBtn', language)}</span>
+                </a>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1 text-[#292D3A]/55 text-[11px] leading-tight">
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>{t('addressLockedNote', language)}</span>
+              </div>
+            )}
           </div>
 
           <div className="p-3 rounded-[14px] bg-[#D7E8FA]/35 space-y-0.5 tabular-nums">

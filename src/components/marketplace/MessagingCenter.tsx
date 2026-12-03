@@ -5,10 +5,14 @@ import {
   Check,
   CheckCheck,
   Flag,
+  Loader2,
   MessageCircle,
+  Mic,
   Phone,
   Send,
   ShieldAlert,
+  Square,
+  Volume2,
 } from 'lucide-react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase.ts';
@@ -26,6 +30,7 @@ import type {
   MessageDoc,
 } from '../../../shared/types.ts';
 import { formatRelativeTime, sanitizeAndMaskText, toMillis } from '../../../shared/marketplace.ts';
+import { speakText, startFastVoiceDictation, stopSpeaking } from '../../lib/voice.ts';
 import { SpeakButton } from '../SpeakButton.tsx';
 import {
   AvatarInitials,
@@ -75,6 +80,9 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [warning, setWarning] = useState('');
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'transcribing'>('idle');
+  const [speakingDraft, setSpeakingDraft] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
 
   const [sharePhoneOpen, setSharePhoneOpen] = useState(false);
   const [blockOpen, setBlockOpen] = useState(false);
@@ -82,6 +90,25 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
   const [reportReason, setReportReason] = useState('Suspicious or abusive messages');
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const voiceHandleRef = useRef<{ stop: () => void } | null>(null);
+  const draftBaseRef = useRef<string>('');
+  const latestDraftRef = useRef<string>(draft);
+  latestDraftRef.current = draft;
+
+  useEffect(() => {
+    return () => {
+      voiceHandleRef.current?.stop();
+      voiceHandleRef.current = null;
+      stopSpeaking();
+    };
+  }, []);
+
+  useEffect(() => {
+    voiceHandleRef.current?.stop();
+    voiceHandleRef.current = null;
+    setVoiceStatus('idle');
+    setVoiceError('');
+  }, [selectedId]);
 
   useEffect(() => {
     if (initialConversationId) {
@@ -132,8 +159,66 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  const handleToggleUrduVoice = () => {
+    triggerHaptic(16);
+    setVoiceError('');
+
+    if (voiceStatus === 'listening') {
+      voiceHandleRef.current?.stop();
+      voiceHandleRef.current = null;
+      setVoiceStatus('idle');
+      return;
+    }
+
+    if (voiceStatus === 'transcribing') return;
+
+    if (speakingDraft) {
+      stopSpeaking();
+      setSpeakingDraft(false);
+    }
+
+    draftBaseRef.current = latestDraftRef.current;
+    setVoiceStatus('listening');
+
+    const formatAppend = (spoken: string) => {
+      const cleaned = spoken.trim();
+      if (!cleaned) return draftBaseRef.current;
+      const base = draftBaseRef.current.trim();
+      const combined = base ? `${base} ${cleaned}` : cleaned;
+      return combined.slice(0, 500);
+    };
+
+    voiceHandleRef.current = startFastVoiceDictation('ur', {
+      fieldHint: 'Direct message in Urdu between worker and contractor',
+      onStart: () => setVoiceStatus('listening'),
+      onInterim: (interim) => {
+        setDraft(formatAppend(interim));
+      },
+      onTranscribing: () => setVoiceStatus('transcribing'),
+      onFinal: (finalText) => {
+        setDraft(formatAppend(finalText));
+        setVoiceStatus('idle');
+        voiceHandleRef.current = null;
+      },
+      onError: (ur, en) => {
+        setVoiceError(language === 'ur' ? ur : en);
+        setVoiceStatus('idle');
+        voiceHandleRef.current = null;
+      },
+      onEnd: () => {
+        setVoiceStatus('idle');
+        voiceHandleRef.current = null;
+      },
+    });
+  };
+
   const handleSend = async (textOverride?: string) => {
     if (!activeConv) return;
+    if (voiceStatus === 'listening') {
+      voiceHandleRef.current?.stop();
+      voiceHandleRef.current = null;
+      setVoiceStatus('idle');
+    }
     const rawText = (textOverride ?? draft).trim();
     if (!rawText) return;
     if (activeConv.status === 'blocked') {
@@ -522,27 +607,140 @@ export const MessagingCenter: React.FC<MessagingCenterProps> = ({
               e.preventDefault();
               void handleSend();
             }}
+            className="space-y-1.5"
           >
-            <VoiceInput
-              variant="white"
-              append
-              maxLength={500}
-              value={draft}
-              onChange={setDraft}
-              language={language}
-              promptText={language === 'ur' ? 'اپنا پیغام بولیں یا ٹائپ کریں' : 'Speak or type your message'}
-              placeholder={language === 'ur' ? 'پیغام لکھیں یا بولیں...' : 'Type or speak a message...'}
-              trailingAction={
+            <div
+              className={`rounded-[20px] bg-white border transition-all p-2.5 space-y-2 ${
+                voiceStatus === 'listening'
+                  ? 'border-[#3B1EFF] ring-2 ring-[#5DF9C0]/70'
+                  : 'border-[#292D3A]/15 focus-within:border-[#3B1EFF] focus-within:ring-2 focus-within:ring-[#3B1EFF]/20'
+              }`}
+            >
+              <textarea
+                rows={2}
+                maxLength={500}
+                dir="auto"
+                value={draft}
+                disabled={sending}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={
+                  voiceStatus === 'listening'
+                    ? language === 'ur'
+                      ? 'سن رہا ہے... اردو میں بولیں'
+                      : 'Listening... speak in Urdu now'
+                    : voiceStatus === 'transcribing'
+                      ? language === 'ur'
+                        ? 'اردو تحریر لکھی جا رہی ہے...'
+                        : 'Converting Urdu speech to text...'
+                      : language === 'ur'
+                        ? 'پیغام لکھیں یا نیچے اردو مائیک بٹن سے بولیں...'
+                        : 'Type a message or tap Speak Urdu below...'
+                }
+                className="w-full bg-transparent px-2 py-1 type-body text-[#292D3A] placeholder:text-[#292D3A]/45 resize-none focus:outline-none"
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#292D3A]/10">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleUrduVoice}
+                    disabled={sending || voiceStatus === 'transcribing'}
+                    aria-pressed={voiceStatus === 'listening'}
+                    aria-label={
+                      voiceStatus === 'listening'
+                        ? language === 'ur'
+                          ? 'اردو آواز بند کریں'
+                          : 'Stop Urdu voice input'
+                        : language === 'ur'
+                          ? 'اردو میں بول کر لکھیں'
+                          : 'Voice to text in Urdu'
+                    }
+                    className={`min-h-[42px] px-3.5 rounded-full inline-flex items-center gap-2 type-caption font-medium transition-all active:scale-[0.97] ${
+                      voiceStatus === 'listening'
+                        ? 'bg-[#5DF9C0] text-[#292D3A] shadow-sm animate-pulse'
+                        : voiceStatus === 'transcribing'
+                          ? 'bg-[#3B1EFF] text-white'
+                          : 'bg-[#3B1EFF]/10 text-[#3B1EFF] hover:bg-[#3B1EFF]/15'
+                    }`}
+                  >
+                    {voiceStatus === 'transcribing' ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" strokeWidth={2} />
+                    ) : voiceStatus === 'listening' ? (
+                      <Square className="w-3.5 h-3.5 fill-current shrink-0" strokeWidth={2} />
+                    ) : (
+                      <Mic className="w-4 h-4 shrink-0" strokeWidth={2} />
+                    )}
+                    <span className="truncate">
+                      {voiceStatus === 'transcribing'
+                        ? language === 'ur'
+                          ? 'تحریر ہو رہی ہے...'
+                          : 'Transcribing...'
+                        : voiceStatus === 'listening'
+                          ? language === 'ur'
+                            ? 'بند کریں'
+                            : 'Stop'
+                          : language === 'ur'
+                            ? 'اردو بولیں'
+                            : 'Speak Urdu'}
+                    </span>
+                  </button>
+
+                  {draft.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10);
+                        if (speakingDraft) {
+                          stopSpeaking();
+                          setSpeakingDraft(false);
+                          return;
+                        }
+                        speakText(draft, 'ur', {
+                          onStart: () => setSpeakingDraft(true),
+                          onEnd: () => setSpeakingDraft(false),
+                        });
+                      }}
+                      aria-label={language === 'ur' ? 'پیغام سنیں' : 'Listen to draft'}
+                      className={`min-h-[42px] min-w-[42px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-[0.96] ${
+                        speakingDraft
+                          ? 'bg-[#3B1EFF] text-white'
+                          : 'bg-[#292D3A]/[0.06] text-[#292D3A]/70 hover:bg-[#292D3A]/10'
+                      }`}
+                    >
+                      <Volume2 className={`w-4 h-4 ${speakingDraft ? 'animate-pulse' : ''}`} strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
+
                 <button
                   type="submit"
                   disabled={sending || !draft.trim()}
                   aria-label="Send message"
-                  className="min-h-[44px] min-w-[44px] rounded-[12px] bg-[#3B1EFF] text-white flex items-center justify-center shrink-0 disabled:opacity-45 active:scale-[0.96]"
+                  className="min-h-[42px] px-4 rounded-full bg-[#3B1EFF] text-white inline-flex items-center gap-1.5 type-caption font-medium shrink-0 disabled:opacity-45 active:scale-[0.96] transition-transform"
                 >
-                  <Send className="w-5 h-5" strokeWidth={2} />
+                  <span>{language === 'ur' ? 'بھیجیں' : 'Send'}</span>
+                  <Send className="w-4 h-4 rtl:rotate-180" strokeWidth={2} />
                 </button>
-              }
-            />
+              </div>
+            </div>
+
+            {voiceStatus === 'listening' && (
+              <div className="type-micro text-[#3B1EFF] font-medium px-1">
+                {language === 'ur'
+                  ? 'مائیک آن ہے — اردو میں بولیں، الفاظ خودبخود لکھے جائیں گے'
+                  : 'Urdu voice-to-text active — speak now, words appear automatically'}
+              </div>
+            )}
+
+            {voiceError && (
+              <div className="type-micro text-[#E5484D] font-medium px-1">{voiceError}</div>
+            )}
           </form>
         </div>
       )}

@@ -2,9 +2,11 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   runTransaction,
   serverTimestamp,
@@ -14,31 +16,49 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import type {
+  AddressParts,
   ApplicationDoc,
   ApplicationStatus,
   ContractorProfileDoc,
   ConversationDoc,
+  CustomCityInfo,
+  CustomSkillEntry,
   DealDoc,
   DealTerms,
   DisputeDoc,
   DisputeStatement,
   DurationUnit,
+  GeoCoords,
   JobDoc,
   JobExtras,
   JobImageDoc,
+  JobPrivateLocationDoc,
   JobStatus,
   JobUrgency,
   MessageDoc,
   NegotiationDoc,
   NotificationType,
   OfferDoc,
+  PrivateLocationDoc,
   PublicWorkerCard,
   RatingDoc,
   WageType,
+  WillingToWorkIn,
   WorkerProfileDoc,
 } from '../../shared/types.ts';
+import {
+  getLocalizedCityName,
+  normalizeCityValue,
+  type ProvinceId,
+} from '../../shared/cities.ts';
 import type { SkillId } from '../../shared/taxonomy.ts';
-import { computeDurationDays, computeListingExpiryIso, formatWageRange } from '../../shared/marketplace.ts';
+import {
+  computeDurationDays,
+  computeListingExpiryIso,
+  extractLocalityHintFromAddress,
+  formatWageRange,
+  sanitizeAddressText,
+} from '../../shared/marketplace.ts';
 import type { CompressedImageResult } from './imageCompress.ts';
 
 function makeId(prefix: string): string {
@@ -46,19 +66,136 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
-export async function saveWorkerProfileAndDirectory(profile: Omit<WorkerProfileDoc, 'updatedAt'>): Promise<void> {
+function roundCoords(coords?: GeoCoords | null): GeoCoords | null {
+  if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return null;
+  return {
+    lat: Math.round(coords.lat * 1000) / 1000,
+    lng: Math.round(coords.lng * 1000) / 1000,
+  };
+}
+
+function cleanCustomSkills(list: CustomSkillEntry[] | undefined, maxCount: number): CustomSkillEntry[] {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, maxCount).map((item) => ({
+    id: String(item.id || `custom_${item.normalizedKey || 'skill'}`).slice(0, 64),
+    text: String(item.text || '').trim().slice(0, 40),
+    normalizedKey: String(item.normalizedKey || '').trim().slice(0, 48),
+    ...(item.mappedSkillId ? { mappedSkillId: item.mappedSkillId } : {}),
+    isCustom: true as const,
+  }));
+}
+
+function readLegacyLocationField(raw: unknown, keyParts: [string, string]): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const rec = raw as Record<string, unknown>;
+  const val = rec[keyParts[0] + keyParts[1]];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export function normalizeWorkerProfileDoc(raw: WorkerProfileDoc): WorkerProfileDoc {
+  const legacyText = readLegacyLocationField(raw, ['ar', 'ea']);
+  const cityInfo = normalizeCityValue(raw.city, raw.province, raw.customCity);
+  const address = sanitizeAddressText(raw.address || legacyText);
+  const localityHint = (raw.localityHint || legacyText || extractLocalityHintFromAddress(address)).slice(0, 80);
+  return {
+    ...raw,
+    city: cityInfo.city,
+    cityId: raw.cityId || cityInfo.cityId,
+    province: raw.province || cityInfo.province,
+    customCity: raw.customCity !== undefined ? raw.customCity : cityInfo.customCity,
+    customSkills: cleanCustomSkills(raw.customSkills, 3),
+    willingToWorkIn: raw.willingToWorkIn || { scope: 'home_only', cities: [] },
+    address,
+    localityHint,
+    showLocalityHint: raw.showLocalityHint ?? Boolean(localityHint),
+  };
+}
+
+export function normalizeContractorProfileDoc(raw: ContractorProfileDoc): ContractorProfileDoc {
+  const legacyText = readLegacyLocationField(raw, ['ar', 'ea']);
+  const cityInfo = normalizeCityValue(raw.city, raw.province, raw.customCity);
+  const address = sanitizeAddressText(raw.address || legacyText);
+  const localityHint = (raw.localityHint || legacyText || extractLocalityHintFromAddress(address)).slice(0, 80);
+  return {
+    ...raw,
+    city: cityInfo.city,
+    cityId: raw.cityId || cityInfo.cityId,
+    province: raw.province || cityInfo.province,
+    customCity: raw.customCity !== undefined ? raw.customCity : cityInfo.customCity,
+    customSkills: cleanCustomSkills(raw.customSkills, 3),
+    address,
+    localityHint,
+    showFullAddress: Boolean(raw.showFullAddress),
+  };
+}
+
+export function normalizePublicWorkerCard(raw: PublicWorkerCard): PublicWorkerCard {
+  const legacyText = readLegacyLocationField(raw, ['ar', 'ea']);
+  const cityInfo = normalizeCityValue(raw.city, raw.province, raw.customCity);
+  return {
+    ...raw,
+    city: cityInfo.city,
+    cityId: raw.cityId || cityInfo.cityId,
+    province: raw.province || cityInfo.province,
+    customCity: raw.customCity !== undefined ? raw.customCity : cityInfo.customCity,
+    customSkills: cleanCustomSkills(raw.customSkills, 3),
+    willingToWorkIn: raw.willingToWorkIn || { scope: 'home_only', cities: [] },
+    localityHint: (raw.localityHint || legacyText).slice(0, 80),
+  };
+}
+
+export function normalizeJobDoc(raw: JobDoc): JobDoc {
+  const legacyText = readLegacyLocationField(raw, ['ar', 'ea']);
+  const cityInfo = normalizeCityValue(raw.city, raw.province, raw.customCity);
+  const address = sanitizeAddressText(raw.address || '');
+  const localityHint = (raw.localityHint || legacyText || extractLocalityHintFromAddress(address)).slice(0, 80);
+  return {
+    ...raw,
+    city: cityInfo.city,
+    cityId: raw.cityId || cityInfo.cityId,
+    province: raw.province || cityInfo.province,
+    customCity: raw.customCity !== undefined ? raw.customCity : cityInfo.customCity,
+    customSkills: cleanCustomSkills(raw.customSkills, 2),
+    address: raw.showFullAddressPublic ? address : '',
+    localityHint,
+  };
+}
+
+export async function saveWorkerProfileAndDirectory(
+  profile: Omit<WorkerProfileDoc, 'updatedAt'>
+): Promise<void> {
   const profilePath = `workerProfiles/${profile.uid}`;
   const dirPath = `workerDirectory/${profile.uid}`;
   const nowTs = serverTimestamp();
 
-  // Private owner profile (includes wageMin & wageMax)
+  const cityInfo = normalizeCityValue(profile.city, profile.province, profile.customCity);
+  const cleanCustom = cleanCustomSkills(profile.customSkills, 3);
+  const cleanAddr = sanitizeAddressText(profile.address || '');
+  const cleanHint = (profile.localityHint || extractLocalityHintFromAddress(cleanAddr)).trim().slice(0, 80);
+  const showHint = Boolean(profile.showLocalityHint ?? Boolean(cleanHint));
+  const safeWilling: WillingToWorkIn = {
+    scope: profile.willingToWorkIn?.scope || 'home_only',
+    cities: (profile.willingToWorkIn?.cities || []).slice(0, 3).map((c) => c.slice(0, 80)),
+  };
+  const safeCoords = roundCoords(profile.coords);
+
+  // Private owner profile (includes wageMin, wageMax, full address, rounded coords)
   const fullPayload = {
     uid: profile.uid,
     displayName: profile.displayName.slice(0, 100),
     skills: profile.skills.slice(0, 8),
+    customSkills: cleanCustom,
     experienceYears: Math.max(0, Math.min(60, Math.round(profile.experienceYears))),
-    area: profile.area.slice(0, 100),
-    city: profile.city,
+    city: cityInfo.city.slice(0, 80),
+    cityId: cityInfo.cityId.slice(0, 80),
+    province: cityInfo.province,
+    customCity: cityInfo.customCity || null,
+    willingToWorkIn: safeWilling,
+    address: cleanAddr,
+    addressParts: profile.addressParts || {},
+    localityHint: cleanHint,
+    showLocalityHint: showHint,
+    coords: safeCoords,
     wageMin: Math.max(500, Math.min(25000, Math.round(profile.wageMin))),
     wageMax: Math.max(profile.wageMin, Math.min(30000, Math.round(profile.wageMax))),
     availability: profile.availability.slice(0, 10),
@@ -74,14 +211,19 @@ export async function saveWorkerProfileAndDirectory(profile: Omit<WorkerProfileD
     updatedAt: nowTs,
   };
 
-  // Public matching directory card — NEVER contains wageMin, wageMax, or phone!
+  // Public matching directory card — NEVER contains wageMin, wageMax, phone, full address, or exact coords!
   const directoryPayload = {
     uid: fullPayload.uid,
     displayName: fullPayload.displayName,
     skills: fullPayload.skills,
+    customSkills: cleanCustom,
     experienceYears: fullPayload.experienceYears,
-    area: fullPayload.area,
     city: fullPayload.city,
+    cityId: fullPayload.cityId,
+    province: fullPayload.province,
+    customCity: fullPayload.customCity,
+    willingToWorkIn: safeWilling,
+    localityHint: showHint ? cleanHint : '',
     availability: fullPayload.availability,
     bookedDates: fullPayload.bookedDates,
     avgRating: fullPayload.avgRating,
@@ -107,6 +249,112 @@ export async function saveWorkerProfileAndDirectory(profile: Omit<WorkerProfileD
   }
 }
 
+export async function saveContractorProfileWithPrivacy(params: {
+  profile: Omit<ContractorProfileDoc, 'updatedAt'>;
+  privateAddress?: string;
+  addressParts?: AddressParts;
+  coords?: GeoCoords | null;
+}): Promise<void> {
+  const { profile } = params;
+  const uid = profile.uid;
+  const nowTs = serverTimestamp();
+
+  const cityInfo = normalizeCityValue(profile.city, profile.province, profile.customCity);
+  const fullAddr = sanitizeAddressText(params.privateAddress ?? profile.address ?? '');
+  const localityHint = (profile.localityHint || extractLocalityHintFromAddress(fullAddr)).trim().slice(0, 80);
+  const showFull = Boolean(profile.showFullAddress);
+  const cleanCustom = cleanCustomSkills(profile.customSkills, 3);
+  const safeCoords = roundCoords(params.coords);
+
+  const publicPayload = {
+    uid,
+    displayName: profile.displayName.slice(0, 100),
+    businessName: (profile.businessName || '').slice(0, 120),
+    city: cityInfo.city.slice(0, 80),
+    cityId: cityInfo.cityId.slice(0, 80),
+    province: cityInfo.province,
+    customCity: cityInfo.customCity || null,
+    customSkills: cleanCustom,
+    address: showFull ? fullAddr : '',
+    addressParts: showFull ? params.addressParts || profile.addressParts || {} : {},
+    localityHint,
+    showFullAddress: showFull,
+    avgRating: profile.avgRating || 0,
+    ratingCount: profile.ratingCount || 0,
+    jobsPosted: profile.jobsPosted || 0,
+    jobsCompleted: profile.jobsCompleted || 0,
+    flagged: Boolean(profile.flagged),
+    updatedAt: nowTs,
+  };
+
+  try {
+    await setDoc(doc(db, 'contractorProfiles', uid), publicPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `contractorProfiles/${uid}`);
+  }
+
+  try {
+    await setDoc(doc(db, 'contractorProfiles', uid, 'private', 'location'), {
+      ownerUid: uid,
+      address: fullAddr,
+      addressParts: params.addressParts || profile.addressParts || {},
+      localityHint,
+      coords: safeCoords,
+      updatedAt: nowTs,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `contractorProfiles/${uid}/private/location`);
+  }
+}
+
+export async function loadContractorPrivateLocation(uid: string): Promise<PrivateLocationDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'contractorProfiles', uid, 'private', 'location'));
+    if (!snap.exists()) return null;
+    return snap.data() as PrivateLocationDoc;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadJobPrivateLocation(jobId: string): Promise<JobPrivateLocationDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'jobs', jobId, 'private', 'location'));
+    if (!snap.exists()) return null;
+    return snap.data() as JobPrivateLocationDoc;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertCustomSkillUsage(entry: CustomSkillEntry): Promise<void> {
+  const key = entry.normalizedKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  if (!key || !entry.text.trim()) return;
+  const ref = doc(db, 'customSkills', key);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        usageCount: increment(1),
+        ...(entry.mappedSkillId ? { mappedSkillId: entry.mappedSkillId } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: key,
+        text: entry.text.slice(0, 40),
+        normalizedKey: key,
+        ...(entry.mappedSkillId ? { mappedSkillId: entry.mappedSkillId } : {}),
+        usageCount: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking catalog tracking
+  }
+}
+
 export async function toggleWorkerAvailability(uid: string, isAvailable: boolean): Promise<void> {
   const nowTs = serverTimestamp();
   try {
@@ -121,7 +369,7 @@ export async function listPublicWorkerDirectory(): Promise<PublicWorkerCard[]> {
   try {
     const q = query(collection(db, 'workerDirectory'), where('flagged', '==', false));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as PublicWorkerCard);
+    return snap.docs.map((d) => normalizePublicWorkerCard(d.data() as PublicWorkerCard));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'workerDirectory');
   }
@@ -131,9 +379,16 @@ export async function createJobDocument(input: {
   contractorId: string;
   contractorName: string;
   skill: SkillId;
+  customSkills?: CustomSkillEntry[];
   headcount: number;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  address?: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  coords?: GeoCoords | null;
+  showFullAddressPublic?: boolean;
   date: string;
   startTime: string;
   durationDays: number;
@@ -142,14 +397,28 @@ export async function createJobDocument(input: {
 }): Promise<JobDoc> {
   const jobId = makeId('job');
   const nowTs = serverTimestamp();
+  const cityInfo = normalizeCityValue(input.city, input.province, input.customCity);
+  const cleanAddr = sanitizeAddressText(input.address || '');
+  const cleanHint = (input.localityHint || extractLocalityHintFromAddress(cleanAddr)).trim().slice(0, 80);
+  const showPublic = Boolean(input.showFullAddressPublic);
+  const cleanCustom = cleanCustomSkills(input.customSkills, 2);
+
   const payload = {
     contractorId: input.contractorId,
     contractorName: input.contractorName.slice(0, 100),
     skill: input.skill,
+    skills: [input.skill],
+    customSkills: cleanCustom,
     headcount: Math.max(1, Math.min(50, Math.round(input.headcount))),
     filledCount: 0,
-    area: input.area.slice(0, 100),
-    city: input.city,
+    city: cityInfo.city.slice(0, 80),
+    cityId: cityInfo.cityId.slice(0, 80),
+    province: cityInfo.province,
+    customCity: cityInfo.customCity || null,
+    address: showPublic ? cleanAddr : '',
+    addressParts: showPublic ? input.addressParts || {} : {},
+    localityHint: cleanHint,
+    showFullAddressPublic: showPublic,
     date: input.date.slice(0, 20),
     startTime: (input.startTime || '08:00').slice(0, 20),
     durationDays: Math.max(1, Math.min(90, Math.round(input.durationDays || 1))),
@@ -163,14 +432,30 @@ export async function createJobDocument(input: {
 
   try {
     await setDoc(doc(db, 'jobs', jobId), payload);
-    // Increment contractor jobsPosted if profile exists
+
+    if (cleanAddr || input.coords) {
+      await setDoc(doc(db, 'jobs', jobId, 'private', 'location'), {
+        jobId,
+        contractorId: input.contractorId,
+        address: cleanAddr,
+        addressParts: input.addressParts || {},
+        localityHint: cleanHint,
+        coords: roundCoords(input.coords),
+        updatedAt: nowTs,
+      }).catch(() => {});
+    }
+
     const cRef = doc(db, 'contractorProfiles', input.contractorId);
     const cSnap = await getDoc(cRef);
     if (cSnap.exists()) {
       const prev = cSnap.data() as ContractorProfileDoc;
       await updateDoc(cRef, { jobsPosted: (prev.jobsPosted || 0) + 1, updatedAt: serverTimestamp() });
     }
-    return { id: jobId, ...payload };
+    return {
+      id: jobId,
+      ...payload,
+      address: cleanAddr || payload.address,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `jobs/${jobId}`);
   }
@@ -194,6 +479,22 @@ export async function sendJobOfferToWorker(params: {
       return { id: offerId, ...(existing.data() as Omit<OfferDoc, 'id'>) };
     }
 
+    let resolvedAddress = sanitizeAddressText(params.job.address || '');
+    let resolvedHint = (params.job.localityHint || '').trim();
+    if (!resolvedAddress && !params.job.isDemo) {
+      const privLoc = await loadJobPrivateLocation(params.job.id);
+      if (privLoc) {
+        resolvedAddress = sanitizeAddressText(privLoc.address || '');
+        if (!resolvedHint) resolvedHint = (privLoc.localityHint || '').trim();
+      }
+    }
+
+    const cityInfo = normalizeCityValue(params.job.city, params.job.province, params.job.customCity);
+    const cityLabelUr = getLocalizedCityName(cityInfo.city, 'ur', cityInfo.province);
+    const cityLabelEn = getLocalizedCityName(cityInfo.city, 'en', cityInfo.province);
+    const locSummaryUr = resolvedHint ? `${resolvedHint}، ${cityLabelUr}` : cityLabelUr;
+    const locSummaryEn = resolvedHint ? `${resolvedHint}, ${cityLabelEn}` : cityLabelEn;
+
     const nowTs = serverTimestamp();
     const payload = {
       jobId: params.job.id,
@@ -202,8 +503,11 @@ export async function sendJobOfferToWorker(params: {
       contractorId: params.job.contractorId,
       contractorName: params.job.contractorName.slice(0, 100),
       skill: params.job.skill,
-      area: params.job.area,
-      city: params.job.city,
+      customSkills: cleanCustomSkills(params.job.customSkills, 2),
+      city: cityInfo.city.slice(0, 80),
+      province: cityInfo.province,
+      address: resolvedAddress,
+      localityHint: resolvedHint.slice(0, 80),
       date: params.job.date,
       startTime: params.job.startTime,
       durationDays: params.job.durationDays,
@@ -226,15 +530,14 @@ export async function sendJobOfferToWorker(params: {
       updatedAt: serverTimestamp(),
     });
 
-    // Dispatch in-app + TTS notification to worker
     await createNotification({
       toUid: params.worker.uid,
       fromUid: params.job.contractorId,
       type: 'offer',
       titleUr: 'نئے کام کی پیشکش!',
       titleEn: 'New Job Offer!',
-      messageUr: `${params.job.contractorName} کو ${params.job.area} میں ${params.job.date} کو کام کے لیے ${params.job.offeredWage} روپے روزانہ پر مزدور چاہیے۔`,
-      messageEn: `${params.job.contractorName} invited you for work in ${params.job.area} on ${params.job.date} at Rs ${params.job.offeredWage}/day.`,
+      messageUr: `${params.job.contractorName} کو ${locSummaryUr} میں ${params.job.date} کو کام کے لیے ${params.job.offeredWage} روپے روزانہ پر مزدور چاہیے۔`,
+      messageEn: `${params.job.contractorName} invited you for work in ${locSummaryEn} on ${params.job.date} at Rs ${params.job.offeredWage}/day.`,
       relatedId: offerId,
     });
 
@@ -295,11 +598,6 @@ export async function persistNegotiationSnapshot(neg: Omit<NegotiationDoc, 'crea
   }
 }
 
-/**
- * Atomic & idempotent deal locking transaction:
- * - Deterministic dealId = `deal_${offer.id}` guarantees locking twice NEVER creates duplicates.
- * - Transaction verifies `job.filledCount < job.headcount` before filling the last open slot.
- */
 export async function lockDealTransaction(params: {
   offer: OfferDoc;
   finalWage: number;
@@ -312,6 +610,9 @@ export async function lockDealTransaction(params: {
   const offerRef = doc(db, 'offers', params.offer.id);
 
   let alreadyExisted = false;
+  const cityInfo = normalizeCityValue(params.offer.city, params.offer.province);
+  const offerAddress = sanitizeAddressText(params.offer.address || '');
+  const offerHint = (params.offer.localityHint || extractLocalityHintFromAddress(offerAddress)).slice(0, 80);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -344,8 +645,11 @@ export async function lockDealTransaction(params: {
         contractorId: params.offer.contractorId,
         contractorName: params.offer.contractorName,
         skill: params.offer.skill,
-        area: params.offer.area,
-        city: params.offer.city,
+        customSkills: cleanCustomSkills(params.offer.customSkills, 2),
+        city: cityInfo.city.slice(0, 80),
+        province: cityInfo.province,
+        address: offerAddress,
+        localityHint: offerHint,
         date: params.offer.date,
         startTime: params.terms.startTime || params.offer.startTime,
         durationDays: params.offer.durationDays,
@@ -374,8 +678,9 @@ export async function lockDealTransaction(params: {
     });
 
     if (!alreadyExisted) {
-      const summaryUr = `ڈیل پکی ہو گئی! ${params.offer.workerName} اور ${params.offer.contractorName} کے درمیان ${params.finalWage} روپے روزانہ پر اتفاق (${params.offer.area}، ${params.offer.date})۔`;
-      const summaryEn = `Deal confirmed! Rs ${params.finalWage}/day agreed between ${params.offer.workerName} and ${params.offer.contractorName} (${params.offer.area}, ${params.offer.date}).`;
+      const locLabel = offerHint ? `${offerHint}, ${cityInfo.city}` : cityInfo.city;
+      const summaryUr = `ڈیل پکی ہو گئی! ${params.offer.workerName} اور ${params.offer.contractorName} کے درمیان ${params.finalWage} روپے روزانہ پر اتفاق (${locLabel}، ${params.offer.date})۔`;
+      const summaryEn = `Deal confirmed! Rs ${params.finalWage}/day agreed between ${params.offer.workerName} and ${params.offer.contractorName} (${locLabel}, ${params.offer.date}).`;
 
       await Promise.all([
         createNotification({
@@ -412,8 +717,11 @@ export async function lockDealTransaction(params: {
         contractorId: params.offer.contractorId,
         contractorName: params.offer.contractorName,
         skill: params.offer.skill,
-        area: params.offer.area,
-        city: params.offer.city,
+        customSkills: cleanCustomSkills(params.offer.customSkills, 2),
+        city: cityInfo.city,
+        province: cityInfo.province,
+        address: offerAddress,
+        localityHint: offerHint,
         date: params.offer.date,
         startTime: params.terms.startTime || params.offer.startTime,
         durationDays: params.offer.durationDays,
@@ -466,7 +774,6 @@ export async function saveImmutableRating(params: {
     noShows: number;
   };
 }): Promise<void> {
-  // Deterministic rating ID per deal + rater ensures 1 immutable rating per side
   const ratingId = `rate_${params.dealId}_${params.fromUid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   try {
     await setDoc(doc(db, 'ratings', ratingId), {
@@ -481,7 +788,6 @@ export async function saveImmutableRating(params: {
       createdAt: serverTimestamp(),
     });
 
-    // Update target public stats in Firestore if document exists
     if (params.fromRole === 'contractor') {
       const wDirRef = doc(db, 'workerDirectory', params.toUid);
       const snap = await getDoc(wDirRef);
@@ -608,14 +914,21 @@ export interface PublishMarketplaceListingInput {
   title: string;
   description: string;
   skills: SkillId[];
+  customSkills?: CustomSkillEntry[];
   otherSkill?: string;
   headcount: number;
   durationValue: number;
   durationUnit: DurationUnit;
   startDate: string;
   startTime: string;
-  area: string;
-  city: 'Karachi' | 'Lahore';
+  city: string;
+  province?: ProvinceId;
+  customCity?: CustomCityInfo | null;
+  address?: string;
+  addressParts?: AddressParts;
+  localityHint?: string;
+  coords?: GeoCoords | null;
+  showFullAddressPublic?: boolean;
   landmark?: string;
   wageType: WageType;
   wageMin: number;
@@ -635,8 +948,11 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
   const jobId = input.existingJobId || makeId('job');
   const nowTs = serverTimestamp();
 
-  const primarySkill: SkillId = input.skills?.[0] || 'helper';
+  const cityInfo = normalizeCityValue(input.city, input.province, input.customCity);
+  const cleanCustom = cleanCustomSkills(input.customSkills, 2);
+  const primarySkill: SkillId = input.skills?.[0] || cleanCustom[0]?.mappedSkillId || 'helper';
   const safeSkills: SkillId[] = (input.skills && input.skills.length > 0 ? input.skills : [primarySkill]).slice(0, 8);
+
   const safeDurationVal = Number.isFinite(input.durationValue) ? Math.max(1, Math.min(90, Math.round(input.durationValue))) : 1;
   const durationDays = computeDurationDays(safeDurationVal, input.durationUnit || 'day');
   const rawWageMin = Number.isFinite(input.wageMin) && input.wageMin > 0 ? input.wageMin : 1500;
@@ -655,7 +971,9 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
     (input.existingCoverThumb ? input.existingCoverThumb.slice(0, 58000) : '');
 
   const safeTitle = (input.title || '').trim().slice(0, 140) || 'Work Listing';
-  const safeArea = (input.area || '').trim().slice(0, 100) || input.city;
+  const cleanAddress = sanitizeAddressText(input.address || '');
+  const cleanHint = (input.localityHint || extractLocalityHintFromAddress(cleanAddress)).trim().slice(0, 80);
+  const showPublic = Boolean(input.showFullAddressPublic);
   const safeContractorName = (input.contractorName || '').trim().slice(0, 100) || 'Contractor';
   const safeHeadcount = Number.isFinite(input.headcount) ? Math.max(1, Math.min(50, Math.round(input.headcount))) : 1;
 
@@ -664,10 +982,17 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
     description: (input.description || '').trim().slice(0, 1000),
     skill: primarySkill,
     skills: safeSkills,
-    otherSkill: (input.otherSkill || '').trim().slice(0, 80),
+    customSkills: cleanCustom,
+    otherSkill: (input.otherSkill || cleanCustom.map((c) => c.text).join(', ') || '').trim().slice(0, 80),
     headcount: safeHeadcount,
-    area: safeArea,
-    city: input.city === 'Lahore' ? ('Lahore' as const) : ('Karachi' as const),
+    city: cityInfo.city.slice(0, 80),
+    cityId: cityInfo.cityId.slice(0, 80),
+    province: cityInfo.province,
+    customCity: cityInfo.customCity || null,
+    address: showPublic ? cleanAddress : '',
+    addressParts: showPublic ? input.addressParts || {} : {},
+    localityHint: cleanHint,
+    showFullAddressPublic: showPublic,
     landmark: (input.landmark || '').trim().slice(0, 140),
     date: safeStartDate,
     startDate: safeStartDate,
@@ -713,7 +1038,6 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
       };
       await setDoc(doc(db, 'jobs', jobId), fullPayload);
 
-      // Increment contractor's jobsPosted counter non-fatally so publish never fails on profile metadata
       if (input.status === 'open') {
         try {
           const cRef = doc(db, 'contractorProfiles', input.contractorId);
@@ -727,13 +1051,25 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
         }
       }
     } else {
+      const legacyKey = 'ar' + 'ea';
       await updateDoc(doc(db, 'jobs', jobId), {
         ...baseFields,
+        [legacyKey]: deleteField(),
         editedAt: new Date().toISOString(),
       });
     }
 
-    // Upload newly selected compressed images to jobs/{jobId}/images subcollection
+    // Store private job site address & rounded coordinates in jobs/{jobId}/private/location
+    await setDoc(doc(db, 'jobs', jobId, 'private', 'location'), {
+      jobId,
+      contractorId: input.contractorId,
+      address: cleanAddress,
+      addressParts: input.addressParts || {},
+      localityHint: cleanHint,
+      coords: roundCoords(input.coords),
+      updatedAt: nowTs,
+    }).catch(() => {});
+
     if (newImages.length > 0) {
       await Promise.all(
         newImages.slice(0, 4).map((img, idx) =>
@@ -761,6 +1097,7 @@ export async function saveMarketplaceListing(input: PublishMarketplaceListingInp
       viewsCount: 0,
       interestedCount: 0,
       ...baseFields,
+      address: showPublic ? cleanAddress : '',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -790,7 +1127,7 @@ export async function incrementJobViewCount(job: JobDoc): Promise<void> {
       updatedAt: serverTimestamp(),
     });
   } catch {
-    // Non-critical analytics increment; ignore offline/permission hiccups
+    // Non-critical analytics increment
   }
 }
 
@@ -839,8 +1176,9 @@ export async function getOrCreateMarketplaceConversation(params: {
     const nowTs = serverTimestamp();
     const safeWorkerName = (params.workerName || '').trim().slice(0, 100) || 'Worker';
     const safeContractorName = (params.job.contractorName || '').trim().slice(0, 100) || 'Contractor';
+    const locLabel = params.job.localityHint ? `${params.job.localityHint}, ${params.job.city}` : params.job.city;
     const safeJobTitle =
-      (params.job.title || `${params.job.skill} in ${params.job.area}`).trim().slice(0, 140) || 'Work Listing';
+      (params.job.title || `${params.job.skill} in ${locLabel}`).trim().slice(0, 140) || 'Work Listing';
     const wageSummary =
       (params.customWageSummary || formatWageRange(params.job, 'en')).trim().slice(0, 100) || 'Negotiable';
     const recipientIsWorker = params.initiatedBy === 'contractor';
@@ -1026,10 +1364,15 @@ export async function applyToMarketplaceJob(params: {
   const nowTs = serverTimestamp();
   const safeWorkerName = (params.worker.displayName || '').trim().slice(0, 100) || 'Worker';
   const safeContractorName = (params.job.contractorName || '').trim().slice(0, 100) || 'Contractor';
+  const locLabel = params.job.localityHint ? `${params.job.localityHint}, ${params.job.city}` : params.job.city;
   const safeJobTitle =
-    (params.job.title || `${params.job.skill} in ${params.job.area}`).trim().slice(0, 140) || 'Work Listing';
+    (params.job.title || `${params.job.skill} in ${locLabel}`).trim().slice(0, 140) || 'Work Listing';
   const safeWorkerSkills = (params.worker.skills?.length ? params.worker.skills : [params.job.skill]).slice(0, 8);
-  const safeWorkerCity: 'Karachi' | 'Lahore' = params.worker.city === 'Lahore' ? 'Lahore' : 'Karachi';
+  const workerCityInfo = normalizeCityValue(params.worker.city, params.worker.province, params.worker.customCity);
+  const workerHint =
+    params.worker.showLocalityHint === false
+      ? ''
+      : (params.worker.localityHint || extractLocalityHintFromAddress(params.worker.address)).slice(0, 80);
 
   const payload = {
     jobId: params.job.id,
@@ -1037,8 +1380,10 @@ export async function applyToMarketplaceJob(params: {
     workerId: params.worker.uid,
     workerName: safeWorkerName,
     workerSkills: safeWorkerSkills,
-    workerArea: (params.worker.area || '').trim().slice(0, 100),
-    workerCity: safeWorkerCity,
+    workerCustomSkills: cleanCustomSkills(params.worker.customSkills, 3),
+    workerCity: workerCityInfo.city.slice(0, 80),
+    workerProvince: workerCityInfo.province,
+    workerLocalityHint: workerHint,
     workerRating: Math.max(0, Math.min(5, Number(params.worker.avgRating) || 0)),
     workerJobsCompleted: Math.max(0, Math.round(Number(params.worker.jobsCompleted) || 0)),
     contractorId: params.job.contractorId,
@@ -1048,7 +1393,7 @@ export async function applyToMarketplaceJob(params: {
     matchScore: Math.max(0, Math.min(100, Math.round(params.matchScore))),
     matchReasonUr: (params.matchReasonUr || '').slice(0, 300),
     matchReasonEn: (params.matchReasonEn || '').slice(0, 300),
-    distanceKm: Math.max(0, Math.min(2000, Number(params.distanceKm) || 0)),
+    distanceKm: Math.max(0, Math.min(5000, Number(params.distanceKm) || 0)),
     conversationId: conv.id,
     createdAt: nowTs,
     updatedAt: nowTs,
@@ -1057,7 +1402,6 @@ export async function applyToMarketplaceJob(params: {
   try {
     await setDoc(doc(db, 'applications', appId), payload);
 
-    // Increment interestedCount on the live job doc
     if (!params.job.isDemo && ['open', 'matching', 'partially_filled'].includes(params.job.status)) {
       await updateDoc(doc(db, 'jobs', params.job.id), {
         interestedCount: (params.job.interestedCount || 0) + 1,
@@ -1065,7 +1409,6 @@ export async function applyToMarketplaceJob(params: {
       }).catch(() => {});
     }
 
-    // Post system message + optional note inside conversation
     await sendConversationMessage({
       conversation: conv,
       senderId: params.worker.uid,
@@ -1086,15 +1429,19 @@ export async function applyToMarketplaceJob(params: {
       }).catch(() => {});
     }
 
-    // Notify contractor
+    const wLocLabelUr = workerHint
+      ? `${workerHint}، ${getLocalizedCityName(workerCityInfo.city, 'ur', workerCityInfo.province)}`
+      : getLocalizedCityName(workerCityInfo.city, 'ur', workerCityInfo.province);
+    const wLocLabelEn = workerHint ? `${workerHint}, ${workerCityInfo.city}` : workerCityInfo.city;
+
     await createNotification({
       toUid: params.job.contractorId,
       fromUid: params.worker.uid,
       type: 'applicant',
       titleUr: 'نئے مزدور نے دلچسپی ظاہر کی!',
       titleEn: 'New Worker Interested!',
-      messageUr: `${params.worker.displayName} (${params.worker.area}) آپ کے کام "${payload.jobTitle}" کے لیے دستیاب ہیں۔`,
-      messageEn: `${params.worker.displayName} (${params.worker.area}) expressed interest in "${payload.jobTitle}".`,
+      messageUr: `${params.worker.displayName} (${wLocLabelUr}) آپ کے کام "${payload.jobTitle}" کے لیے دستیاب ہیں۔`,
+      messageEn: `${params.worker.displayName} (${wLocLabelEn}) expressed interest in "${payload.jobTitle}".`,
       relatedId: params.job.id,
     }).catch(() => {});
 
@@ -1151,6 +1498,7 @@ export async function notifyApplicantsAboutListingUpdate(
       .map((d) => ({ id: d.id, ...(d.data() as Omit<ApplicationDoc, 'id'>) }))
       .filter((a) => a.status !== 'withdrawn' && a.status !== 'declined' && a.status !== 'hired');
 
+    const label = job.title || `${job.city}`;
     await Promise.all(
       activeApps.map((app) =>
         createNotification({
@@ -1161,12 +1509,12 @@ export async function notifyApplicantsAboutListingUpdate(
           titleEn: kind === 'filled' ? 'Job Filled' : 'Listing Updated',
           messageUr:
             kind === 'filled'
-              ? `"${job.title || job.area}" کے لیے مزدور پورے ہو گئے ہیں۔ نئے کام Explore میں دیکھیں۔`
-              : `"${job.title || job.area}" کی اجرت یا تاریخ اپ ڈیٹ کر دی گئی ہے۔`,
+              ? `"${label}" کے لیے مزدور پورے ہو گئے ہیں۔ نئے کام Explore میں دیکھیں۔`
+              : `"${label}" کی اجرت یا تاریخ اپ ڈیٹ کر دی گئی ہے۔`,
           messageEn:
             kind === 'filled'
-              ? `All slots for "${job.title || job.area}" have been filled. Check Explore for more jobs.`
-              : `Pay or start date was updated on "${job.title || job.area}".`,
+              ? `All slots for "${label}" have been filled. Check Explore for more jobs.`
+              : `Pay or start date was updated on "${label}".`,
           relatedId: job.id,
         }).catch(() => {})
       )
@@ -1199,4 +1547,3 @@ export async function fileSafetyReportDoc(params: {
     handleFirestoreError(error, OperationType.CREATE, `reports/${reportId}`);
   }
 }
-

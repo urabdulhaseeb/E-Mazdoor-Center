@@ -20,6 +20,7 @@ interface BaseVoiceFieldProps {
   value: string;
   onChange: (value: string) => void;
   language: AppLanguage;
+  speechLanguage?: AppLanguage;
   voiceMode?: VoiceMode;
   append?: boolean;
   variant?: FieldVariant;
@@ -78,6 +79,7 @@ function useInlineVoiceField(params: {
   value: string;
   onChange: (v: string) => void;
   language: AppLanguage;
+  speechLanguage?: AppLanguage;
   voiceMode: VoiceMode;
   append: boolean;
   maxLength?: number;
@@ -123,7 +125,8 @@ function useInlineVoiceField(params: {
     baseValueRef.current = params.append ? latestValueRef.current : '';
     setStatus('listening');
 
-    handleRef.current = startFastVoiceDictation(params.language, {
+    const speechLang = params.speechLanguage ?? params.language;
+    handleRef.current = startFastVoiceDictation(speechLang, {
       fieldHint: params.fieldHint || params.label || params.placeholder,
       onStart: () => setStatus('listening'),
       onInterim: (interim) => {
@@ -217,6 +220,7 @@ export const VoiceInput: React.FC<VoiceInputProps> = ({
   value,
   onChange,
   language,
+  speechLanguage,
   voiceMode = 'text',
   append = false,
   variant = 'light',
@@ -241,6 +245,7 @@ export const VoiceInput: React.FC<VoiceInputProps> = ({
     value,
     onChange,
     language,
+    speechLanguage,
     voiceMode,
     append,
     maxLength,
@@ -386,6 +391,7 @@ export const VoiceTextarea: React.FC<VoiceTextareaProps> = ({
   value,
   onChange,
   language,
+  speechLanguage,
   voiceMode = 'text',
   append = true,
   variant = 'light',
@@ -403,6 +409,7 @@ export const VoiceTextarea: React.FC<VoiceTextareaProps> = ({
     value,
     onChange,
     language,
+    speechLanguage,
     voiceMode,
     append,
     maxLength,
@@ -472,9 +479,11 @@ export const VoiceTextarea: React.FC<VoiceTextareaProps> = ({
                   ? language === 'ur'
                     ? 'روکیں'
                     : 'Stop'
-                  : language === 'ur'
-                    ? 'بولیں'
-                    : 'Speak'}
+                  : speechLanguage === 'ur' && language !== 'ur'
+                    ? 'Speak Urdu'
+                    : language === 'ur'
+                      ? 'بولیں'
+                      : 'Speak'}
             </span>
           </button>
 

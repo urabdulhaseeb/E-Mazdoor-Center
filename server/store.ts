@@ -182,7 +182,7 @@ export function loadDemoData(): { count: number; listingsCount: number } {
     agentName: 'Orchestrator',
     action: 'load_demo_data',
     inputSummary: 'Admin requested demo worker & marketplace seed',
-    outputSummary: `Loaded ${seededWorkers.length} workers and ${seededListings.length} live Karachi/Lahore listings`,
+    outputSummary: `Loaded ${seededWorkers.length} workers and ${seededListings.length} live Pakistan listings`,
     relatedId: 'demo_seed',
   });
   return { count: seededWorkers.length, listingsCount: seededListings.length };
