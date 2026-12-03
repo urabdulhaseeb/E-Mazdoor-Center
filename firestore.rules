@@ -1,0 +1,1044 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =====================================================
+    // GLOBAL PRIMITIVES
+    // =====================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'abdulhaseeb0825@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isContractorUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'contractor';
+    }
+
+    function isWorkerUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'worker';
+    }
+
+    function isValidSkill(s) {
+      return s is string && s in ['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer'];
+    }
+
+    function isValidCity(c) {
+      return c is string && c in ['Karachi', 'Lahore'];
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 128));
+    }
+
+    function isPartyToDeal(dealId) {
+      return isValidId(dealId) &&
+        exists(/databases/$(database)/documents/deals/$(dealId)) &&
+        (
+          get(/databases/$(database)/documents/deals/$(dealId)).data.workerId == request.auth.uid ||
+          get(/databases/$(database)/documents/deals/$(dealId)).data.contractorId == request.auth.uid
+        );
+    }
+
+    // =====================================================
+    // VALIDATION BLUEPRINTS
+    // =====================================================
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'name', 'phone', 'language', 'flagged', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'name', 'phone', 'language', 'flagged', 'flagReason', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.role in ['worker', 'contractor', 'admin'] &&
+        isValidString(data.name, 1, 100) &&
+        isValidString(data.phone, 10, 20) &&
+        data.language in ['ur', 'en'] &&
+        data.flagged is bool &&
+        (!('flagReason' in data) || isValidString(data.flagReason, 0, 300)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkerProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'bookedDates', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'isDemo', 'introTranscript', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidString(data.displayName, 1, 100) &&
+        data.skills is list && data.skills.size() >= 1 && data.skills.size() <= 8 &&
+        data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']) &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
+        isValidString(data.area, 1, 100) &&
+        isValidCity(data.city) &&
+        data.wageMin is number && data.wageMin >= 500 && data.wageMin <= 25000 &&
+        data.wageMax is number && data.wageMax >= data.wageMin && data.wageMax <= 30000 &&
+        isBoundedStringList(data.availability, 10) &&
+        (!('bookedDates' in data) || isBoundedStringList(data.bookedDates, 60)) &&
+        data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5 &&
+        data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 100000 &&
+        data.jobsCompleted is number && data.jobsCompleted >= 0 && data.jobsCompleted <= 100000 &&
+        data.completionRate is number && data.completionRate >= 0 && data.completionRate <= 100 &&
+        data.noShows is number && data.noShows >= 0 && data.noShows <= 10000 &&
+        data.isAvailable is bool &&
+        data.flagged is bool &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        (!('introTranscript' in data) || isValidString(data.introTranscript, 0, 500)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkerDirectory(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'bookedDates', 'avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'isAvailable', 'flagged', 'isDemo', 'lastDealId', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidString(data.displayName, 1, 100) &&
+        data.skills is list && data.skills.size() >= 1 && data.skills.size() <= 8 &&
+        data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']) &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
+        isValidString(data.area, 1, 100) &&
+        isValidCity(data.city) &&
+        isBoundedStringList(data.availability, 10) &&
+        (!('bookedDates' in data) || isBoundedStringList(data.bookedDates, 60)) &&
+        data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5 &&
+        data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 100000 &&
+        data.jobsCompleted is number && data.jobsCompleted >= 0 && data.jobsCompleted <= 100000 &&
+        data.completionRate is number && data.completionRate >= 0 && data.completionRate <= 100 &&
+        data.noShows is number && data.noShows >= 0 && data.noShows <= 10000 &&
+        data.isAvailable is bool &&
+        data.flagged is bool &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        (!('lastDealId' in data) || isValidId(data.lastDealId)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContractorProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'businessName', 'city', 'avgRating', 'ratingCount', 'jobsPosted', 'jobsCompleted', 'flagged', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'businessName', 'city', 'avgRating', 'ratingCount', 'jobsPosted', 'jobsCompleted', 'flagged', 'lastDealId', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        isValidString(data.displayName, 1, 100) &&
+        isValidString(data.businessName, 0, 120) &&
+        isValidCity(data.city) &&
+        data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5 &&
+        data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 100000 &&
+        data.jobsPosted is number && data.jobsPosted >= 0 && data.jobsPosted <= 100000 &&
+        data.jobsCompleted is number && data.jobsCompleted >= 0 && data.jobsCompleted <= 100000 &&
+        data.flagged is bool &&
+        (!('lastDealId' in data) || isValidId(data.lastDealId)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJob(data) {
+      return data.keys().hasAll(['contractorId', 'contractorName', 'skill', 'headcount', 'filledCount', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'contractorId', 'contractorName', 'skill', 'headcount', 'filledCount', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'notes', 'invitedWorkerIds', 'status', 'createdAt', 'updatedAt',
+          'title', 'description', 'skills', 'otherSkill', 'durationValue', 'durationUnit', 'startDate', 'landmark',
+          'wageType', 'wageMin', 'wageMax', 'extras', 'urgency', 'imageCount', 'coverThumb',
+          'viewsCount', 'interestedCount', 'expiresAt', 'editedAt', 'riskFlag', 'riskReason',
+          'contractorRating', 'contractorJobsCompleted', 'contractorVerified', 'isDemo'
+        ]) &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        isValidSkill(data.skill) &&
+        data.headcount is number && data.headcount >= 1 && data.headcount <= 50 &&
+        data.filledCount is number && data.filledCount >= 0 && data.filledCount <= data.headcount &&
+        isValidString(data.area, 1, 100) &&
+        isValidCity(data.city) &&
+        isValidString(data.date, 8, 20) &&
+        isValidString(data.startTime, 3, 20) &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
+        data.offeredWage is number && data.offeredWage >= 1 && data.offeredWage <= 500000 &&
+        isValidString(data.notes, 0, 1000) &&
+        isBoundedStringList(data.invitedWorkerIds, 50) &&
+        data.status in ['draft', 'open', 'matching', 'partially_filled', 'paused', 'filled', 'completed', 'closed', 'expired', 'hidden', 'cancelled'] &&
+        (!('title' in data) || isValidString(data.title, 0, 140)) &&
+        (!('description' in data) || isValidString(data.description, 0, 1000)) &&
+        (!('skills' in data) || (data.skills is list && data.skills.size() <= 8 && data.skills.hasOnly(['mason', 'painter', 'electrician', 'helper', 'plumber', 'carpenter', 'welder', 'tile_fixer']))) &&
+        (!('otherSkill' in data) || isValidString(data.otherSkill, 0, 80)) &&
+        (!('durationValue' in data) || (data.durationValue is number && data.durationValue >= 1 && data.durationValue <= 90)) &&
+        (!('durationUnit' in data) || data.durationUnit in ['one_day', 'day', 'week', 'month']) &&
+        (!('startDate' in data) || isValidString(data.startDate, 8, 20)) &&
+        (!('landmark' in data) || isValidString(data.landmark, 0, 140)) &&
+        (!('wageType' in data) || data.wageType in ['daily', 'hourly', 'fixed']) &&
+        (!('wageMin' in data) || (data.wageMin is number && data.wageMin >= 1 && data.wageMin <= 500000)) &&
+        (!('wageMax' in data) || (data.wageMax is number && data.wageMax >= 1 && data.wageMax <= 500000)) &&
+        (!('wageMin' in data && 'wageMax' in data) || data.wageMin <= data.wageMax) &&
+        (!('extras' in data) || (data.extras is map && data.extras.keys().hasOnly(['meals', 'transport', 'tools', 'accommodation']))) &&
+        (!('urgency' in data) || data.urgency in ['standard', 'urgent']) &&
+        (!('imageCount' in data) || (data.imageCount is number && data.imageCount >= 0 && data.imageCount <= 4)) &&
+        (!('coverThumb' in data) || isValidString(data.coverThumb, 0, 60000)) &&
+        (!('viewsCount' in data) || (data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 1000000)) &&
+        (!('interestedCount' in data) || (data.interestedCount is number && data.interestedCount >= 0 && data.interestedCount <= 100000)) &&
+        (!('expiresAt' in data) || isValidString(data.expiresAt, 0, 40)) &&
+        (!('editedAt' in data) || isValidString(data.editedAt, 0, 40)) &&
+        (!('riskFlag' in data) || data.riskFlag in ['none', 'low', 'medium', 'high']) &&
+        (!('riskReason' in data) || isValidString(data.riskReason, 0, 300)) &&
+        (!('contractorRating' in data) || (data.contractorRating is number && data.contractorRating >= 0 && data.contractorRating <= 5)) &&
+        (!('contractorJobsCompleted' in data) || (data.contractorJobsCompleted is number && data.contractorJobsCompleted >= 0 && data.contractorJobsCompleted <= 100000)) &&
+        (!('contractorVerified' in data) || data.contractorVerified is bool) &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobImage(data, jobId) {
+      return data.keys().hasAll(['jobId', 'contractorId', 'index', 'dataUrl', 'mimeType', 'createdAt']) &&
+        data.keys().hasOnly(['jobId', 'contractorId', 'index', 'dataUrl', 'mimeType', 'createdAt']) &&
+        isValidId(data.jobId) &&
+        data.jobId == jobId &&
+        isValidId(data.contractorId) &&
+        data.index is number && data.index >= 0 && data.index <= 3 &&
+        isValidString(data.dataUrl, 20, 380000) &&
+        isValidString(data.mimeType, 5, 40) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidApplication(data) {
+      return data.keys().hasAll(['jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerArea', 'workerCity', 'workerRating', 'workerJobsCompleted', 'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['jobId', 'jobTitle', 'workerId', 'workerName', 'workerSkills', 'workerArea', 'workerCity', 'workerRating', 'workerJobsCompleted', 'contractorId', 'contractorName', 'message', 'status', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'conversationId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.jobId) &&
+        isValidString(data.jobTitle, 1, 140) &&
+        isValidId(data.workerId) &&
+        isValidString(data.workerName, 1, 100) &&
+        data.workerSkills is list && data.workerSkills.size() <= 8 &&
+        isValidString(data.workerArea, 0, 100) &&
+        isValidCity(data.workerCity) &&
+        data.workerRating is number && data.workerRating >= 0 && data.workerRating <= 5 &&
+        data.workerJobsCompleted is number && data.workerJobsCompleted >= 0 && data.workerJobsCompleted <= 100000 &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        isValidString(data.message, 0, 500) &&
+        data.status in ['interested', 'shortlisted', 'declined', 'withdrawn', 'offered', 'hired'] &&
+        data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
+        isValidString(data.matchReasonUr, 0, 300) &&
+        isValidString(data.matchReasonEn, 0, 300) &&
+        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 2000 &&
+        (!('conversationId' in data) || isValidId(data.conversationId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['jobId', 'jobTitle', 'jobWageSummary', 'jobStatus', 'participants', 'workerId', 'workerName', 'contractorId', 'contractorName', 'lastMessage', 'lastMessageAt', 'unreadCounts', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['jobId', 'jobTitle', 'jobWageSummary', 'jobStatus', 'participants', 'workerId', 'workerName', 'contractorId', 'contractorName', 'lastMessage', 'lastMessageAt', 'unreadCounts', 'status', 'blockedBy', 'sharedPhones', 'messageCount', 'isDemo', 'createdAt', 'updatedAt']) &&
+        isValidId(data.jobId) &&
+        isValidString(data.jobTitle, 1, 140) &&
+        isValidString(data.jobWageSummary, 1, 100) &&
+        data.jobStatus in ['draft', 'open', 'matching', 'partially_filled', 'paused', 'filled', 'completed', 'closed', 'expired', 'hidden', 'cancelled'] &&
+        data.participants is list && data.participants.size() == 2 &&
+        isValidId(data.workerId) &&
+        isValidString(data.workerName, 1, 100) &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        data.workerId in data.participants &&
+        data.contractorId in data.participants &&
+        isValidString(data.lastMessage, 0, 500) &&
+        data.lastMessageAt is timestamp &&
+        data.unreadCounts is map &&
+        data.status in ['active', 'blocked', 'closed'] &&
+        (!('blockedBy' in data) || isValidId(data.blockedBy)) &&
+        (!('sharedPhones' in data) || (data.sharedPhones is map && data.sharedPhones.keys().hasOnly(['worker', 'contractor']))) &&
+        (!('messageCount' in data) || (data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 100000)) &&
+        (!('isDemo' in data) || data.isDemo is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, conversationId) {
+      return data.keys().hasAll(['conversationId', 'participants', 'senderId', 'senderRole', 'text', 'type', 'readBy', 'createdAt']) &&
+        data.keys().hasOnly(['conversationId', 'participants', 'senderId', 'senderRole', 'text', 'type', 'masked', 'flagged', 'readBy', 'createdAt']) &&
+        isValidId(data.conversationId) &&
+        data.conversationId == conversationId &&
+        data.participants is list && data.participants.size() == 2 &&
+        isValidId(data.senderId) &&
+        data.senderRole in ['worker', 'contractor', 'system'] &&
+        isValidString(data.text, 1, 500) &&
+        data.type in ['text', 'system'] &&
+        (!('masked' in data) || data.masked is bool) &&
+        (!('flagged' in data) || data.flagged is bool) &&
+        isBoundedStringList(data.readBy, 5) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSavedJob(data) {
+      return data.keys().hasAll(['workerId', 'jobId', 'createdAt']) &&
+        data.keys().hasOnly(['workerId', 'jobId', 'createdAt']) &&
+        isValidId(data.workerId) &&
+        isValidId(data.jobId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['reporterId', 'targetType', 'targetId', 'reason', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt']) &&
+        isValidId(data.reporterId) &&
+        data.targetType in ['job', 'user', 'conversation'] &&
+        isValidId(data.targetId) &&
+        isValidString(data.reason, 1, 200) &&
+        (!('details' in data) || isValidString(data.details, 0, 500)) &&
+        data.status in ['open', 'reviewed', 'dismissed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidOffer(data) {
+      return data.keys().hasAll(['jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'offeredWage', 'matchScore', 'matchReasonUr', 'matchReasonEn', 'distanceKm', 'isDemoWorker', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.jobId) &&
+        isValidId(data.workerId) &&
+        isValidString(data.workerName, 1, 100) &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        isValidSkill(data.skill) &&
+        isValidString(data.area, 1, 100) &&
+        isValidCity(data.city) &&
+        isValidString(data.date, 8, 20) &&
+        isValidString(data.startTime, 3, 20) &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
+        data.offeredWage is number && data.offeredWage >= 500 && data.offeredWage <= 500000 &&
+        data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100 &&
+        isValidString(data.matchReasonUr, 0, 300) &&
+        isValidString(data.matchReasonEn, 0, 300) &&
+        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 2000 &&
+        (!('isDemoWorker' in data) || data.isDemoWorker is bool) &&
+        data.status in ['invited', 'negotiating', 'accepted', 'declined', 'expired', 'no_deal'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeal(data) {
+      return data.keys().hasAll(['jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['jobId', 'offerId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'skill', 'area', 'city', 'date', 'startTime', 'durationDays', 'finalWage', 'terms', 'status', 'lockedAt', 'updatedAt']) &&
+        isValidId(data.jobId) &&
+        isValidId(data.offerId) &&
+        isValidId(data.workerId) &&
+        isValidString(data.workerName, 1, 100) &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        isValidSkill(data.skill) &&
+        isValidString(data.area, 1, 100) &&
+        isValidCity(data.city) &&
+        isValidString(data.date, 8, 20) &&
+        isValidString(data.startTime, 3, 20) &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 90 &&
+        data.finalWage is number && data.finalWage >= 500 && data.finalWage <= 500000 &&
+        data.terms is map &&
+        data.terms.keys().hasOnly(['startTime', 'mealIncluded', 'transportIncluded', 'notes']) &&
+        data.status in ['confirmed', 'in_progress', 'completed', 'disputed', 'cancelled'] &&
+        data.lockedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNegotiation(data) {
+      return data.keys().hasAll(['offerId', 'jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'currentOffer', 'roundCount', 'workerAccepted', 'contractorAccepted', 'terms', 'rounds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['offerId', 'jobId', 'workerId', 'workerName', 'contractorId', 'contractorName', 'currentOffer', 'roundCount', 'workerAccepted', 'contractorAccepted', 'terms', 'rounds', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.offerId) &&
+        isValidId(data.jobId) &&
+        isValidId(data.workerId) &&
+        isValidString(data.workerName, 1, 100) &&
+        isValidId(data.contractorId) &&
+        isValidString(data.contractorName, 1, 100) &&
+        data.currentOffer is number && data.currentOffer >= 500 && data.currentOffer <= 500000 &&
+        data.roundCount is number && data.roundCount >= 0 && data.roundCount <= 6 &&
+        data.workerAccepted is bool &&
+        data.contractorAccepted is bool &&
+        data.terms is map &&
+        data.rounds is list && data.rounds.size() <= 20 &&
+        data.status in ['active', 'confirmed', 'no_deal', 'declined'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRating(data) {
+      return data.keys().hasAll(['dealId', 'fromUid', 'toUid', 'fromRole', 'stars', 'comment', 'sentiment', 'flaggedLanguage', 'createdAt']) &&
+        data.keys().hasOnly(['dealId', 'fromUid', 'toUid', 'fromRole', 'stars', 'comment', 'sentiment', 'flaggedLanguage', 'createdAt']) &&
+        isValidId(data.dealId) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        data.fromRole in ['worker', 'contractor'] &&
+        data.stars is number && data.stars >= 1 && data.stars <= 5 &&
+        isValidString(data.comment, 0, 500) &&
+        data.sentiment in ['positive', 'neutral', 'negative', 'abusive'] &&
+        data.flaggedLanguage is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDispute(data) {
+      return data.keys().hasAll(['dealId', 'workerId', 'contractorId', 'filedByUid', 'statements', 'summary', 'resolution', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['dealId', 'workerId', 'contractorId', 'filedByUid', 'statements', 'summary', 'resolution', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.dealId) &&
+        isValidId(data.workerId) &&
+        isValidId(data.contractorId) &&
+        isValidId(data.filedByUid) &&
+        data.statements is list && data.statements.size() >= 1 && data.statements.size() <= 10 &&
+        isValidString(data.summary, 0, 1000) &&
+        isValidString(data.resolution, 0, 1000) &&
+        data.status in ['open', 'awaiting_other_party', 'resolved', 'escalated'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['toUid', 'fromUid', 'type', 'titleUr', 'titleEn', 'messageUr', 'messageEn', 'relatedId', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['toUid', 'fromUid', 'type', 'titleUr', 'titleEn', 'messageUr', 'messageEn', 'relatedId', 'read', 'ttsSpoken', 'createdAt']) &&
+        isValidId(data.toUid) &&
+        isValidId(data.fromUid) &&
+        data.type in ['offer', 'negotiation', 'deal_confirmed', 'no_deal', 'rating_due', 'dispute', 'flag', 'message', 'applicant', 'urgent_job', 'job_updated', 'listing_filled', 'listing_expiring'] &&
+        isValidString(data.titleUr, 1, 150) &&
+        isValidString(data.titleEn, 1, 150) &&
+        isValidString(data.messageUr, 1, 500) &&
+        isValidString(data.messageEn, 1, 500) &&
+        isValidString(data.relatedId, 1, 128) &&
+        data.read is bool &&
+        (!('ttsSpoken' in data) || data.ttsSpoken is bool) &&
+        data.createdAt is timestamp;
+    }
+
+    // =====================================================
+    // COLLECTIONS
+    // =====================================================
+
+    // 1. users (Contains phone PII — strictly owner or admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().role in ['worker', 'contractor'] && incoming().flagged == false && incoming().createdAt == request.time)
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'language']) &&
+          incoming().role == existing().role &&
+          incoming().flagged == existing().flagged &&
+          incoming().createdAt == existing().createdAt
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 2. workerProfiles (Contains private wageMin — strictly owner or admin)
+    match /workerProfiles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && isValidWorkerProfile(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().flagged == false && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidWorkerProfile(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().flagged == existing().flagged &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'skills', 'experienceYears', 'area', 'city', 'wageMin', 'wageMax', 'availability', 'bookedDates', 'isAvailable', 'introTranscript', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 3. workerDirectory (Public matching view — NO wageMin, NO phone)
+    match /workerDirectory/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && (resource.data.flagged == false || resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(uid) && isSignedIn() && isValidWorkerDirectory(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().flagged == false && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidWorkerDirectory(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().flagged == existing().flagged &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'skills', 'experienceYears', 'area', 'city', 'availability', 'bookedDates', 'isAvailable', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          'lastDealId' in incoming() &&
+          isPartyToDeal(incoming().lastDealId) &&
+          incoming().flagged == existing().flagged &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['avgRating', 'ratingCount', 'jobsCompleted', 'completionRate', 'noShows', 'bookedDates', 'lastDealId', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 4. contractorProfiles (No phone PII)
+    match /contractorProfiles/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSignedIn() && isValidContractorProfile(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().flagged == false && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidContractorProfile(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().flagged == existing().flagged &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'businessName', 'city', 'jobsPosted', 'jobsCompleted', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          'lastDealId' in incoming() &&
+          isPartyToDeal(incoming().lastDealId) &&
+          incoming().flagged == existing().flagged &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['avgRating', 'ratingCount', 'lastDealId', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 5. jobs (Open listings readable by signed-in users for Explore; drafts/hidden/closed scoped to owner/invited/admin)
+    match /jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSignedIn() && (
+        resource.data.status == 'open' ||
+        resource.data.contractorId == request.auth.uid ||
+        request.auth.uid in resource.data.invitedWorkerIds ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'open' ||
+        resource.data.contractorId == request.auth.uid ||
+        request.auth.uid in resource.data.invitedWorkerIds ||
+        isAdmin()
+      );
+      allow create: if isValidId(jobId) && isSignedIn() && isValidJob(incoming()) && (
+        isAdmin() ||
+        (
+          isContractorUser() &&
+          incoming().contractorId == request.auth.uid &&
+          incoming().filledCount == 0 &&
+          incoming().status in ['draft', 'open', 'hidden'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow update: if isValidId(jobId) && isSignedIn() && isValidJob(incoming()) && (
+        isAdmin() ||
+        // Tier 1: Contractor edits or updates status of own listing (non-cancelled)
+        (
+          existing().status != 'cancelled' &&
+          existing().contractorId == request.auth.uid &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'skill', 'skills', 'otherSkill', 'headcount', 'area', 'city', 'landmark',
+            'date', 'startDate', 'startTime', 'durationDays', 'durationValue', 'durationUnit',
+            'offeredWage', 'wageType', 'wageMin', 'wageMax', 'extras', 'urgency',
+            'imageCount', 'coverThumb', 'expiresAt', 'editedAt', 'riskFlag', 'riskReason',
+            'invitedWorkerIds', 'filledCount', 'status', 'notes', 'updatedAt'
+          ]) &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Tier 2a: Invited worker fills slot atomically during deal lock
+        (
+          existing().status != 'cancelled' &&
+          request.auth.uid in existing().invitedWorkerIds &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['filledCount', 'status', 'updatedAt']) &&
+          incoming().filledCount == existing().filledCount + 1 &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Tier 2b: Signed-in worker increments viewsCount on an open listing (+1 only)
+        (
+          existing().status == 'open' &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
+          incoming().viewsCount == (('viewsCount' in existing() ? existing().viewsCount : 0) + 1) &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Tier 2c: Signed-in worker adjusts interestedCount by +1 or -1 on an open listing
+        (
+          existing().status == 'open' &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['interestedCount', 'updatedAt']) &&
+          (
+            incoming().interestedCount == (('interestedCount' in existing() ? existing().interestedCount : 0) + 1) ||
+            incoming().interestedCount == (('interestedCount' in existing() ? existing().interestedCount : 0) - 1)
+          ) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(jobId) && isAdmin();
+
+      // 5b. jobs/{jobId}/images (Master Gate: checks parent job existence & owner/open visibility)
+      match /images/{imageId} {
+        allow get: if isValidId(jobId) && isValidId(imageId) && isSignedIn() && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/jobs/$(jobId)) &&
+            (
+              get(/databases/$(database)/documents/jobs/$(jobId)).data.status == 'open' ||
+              get(/databases/$(database)/documents/jobs/$(jobId)).data.contractorId == request.auth.uid
+            )
+          )
+        );
+        allow list: if isValidId(jobId) && isSignedIn() && (
+          resource.data.jobId == jobId ||
+          resource.data.contractorId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(jobId) && isValidId(imageId) && isSignedIn() && isValidJobImage(incoming(), jobId) && (
+          isAdmin() ||
+          (
+            incoming().contractorId == request.auth.uid &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/jobs/$(jobId)) &&
+            get(/databases/$(database)/documents/jobs/$(jobId)).data.contractorId == request.auth.uid
+          )
+        );
+        allow update: if isValidId(jobId) && isValidId(imageId) && isSignedIn() && isValidJobImage(incoming(), jobId) && (
+          isAdmin() ||
+          (
+            existing().contractorId == request.auth.uid &&
+            incoming().contractorId == existing().contractorId &&
+            incoming().jobId == existing().jobId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'mimeType', 'index', 'createdAt']) &&
+            incoming().createdAt == request.time
+          )
+        );
+        allow delete: if isValidId(jobId) && isValidId(imageId) && isSignedIn() && (
+          existing().contractorId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    // 6. applications (1 per worker per job; worker creates/withdraws, contractor shortlists/declines/offers)
+    match /applications/{applicationId} {
+      allow get: if isValidId(applicationId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(applicationId) && isSignedIn() && isValidApplication(incoming()) && (
+        isAdmin() ||
+        (
+          isWorkerUser() &&
+          applicationId == incoming().jobId + '_' + request.auth.uid &&
+          incoming().workerId == request.auth.uid &&
+          incoming().status == 'interested' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
+          get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.status == 'open'
+        )
+      );
+      allow update: if isValidId(applicationId) && isSignedIn() && isValidApplication(incoming()) && (
+        isAdmin() ||
+        // Worker withdraws own application
+        (
+          existing().status in ['interested', 'shortlisted'] &&
+          existing().workerId == request.auth.uid &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().jobId == existing().jobId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status == 'withdrawn' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Contractor updates applicant status
+        (
+          existing().status in ['interested', 'shortlisted', 'offered'] &&
+          existing().contractorId == request.auth.uid &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().jobId == existing().jobId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status in ['shortlisted', 'declined', 'offered', 'hired'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(applicationId) && isAdmin();
+    }
+
+    // 7. conversations (Strictly participant-scoped two-party chat threads)
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (
+        request.auth.uid in resource.data.participants || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participants || isAdmin()
+      );
+      allow create: if isValidId(conversationId) && isSignedIn() && isValidConversation(incoming()) && (
+        isAdmin() ||
+        (
+          request.auth.uid in incoming().participants &&
+          incoming().status == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().lastMessageAt == request.time
+        )
+      );
+      allow update: if isValidId(conversationId) && isSignedIn() && isValidConversation(incoming()) && (
+        isAdmin() ||
+        // Action: post message / mark read / share own phone while active
+        (
+          existing().status == 'active' &&
+          request.auth.uid in existing().participants &&
+          incoming().jobId == existing().jobId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().participants == existing().participants &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'unreadCounts', 'messageCount', 'sharedPhones', 'jobStatus', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Action: block conversation (either participant)
+        (
+          existing().status == 'active' &&
+          request.auth.uid in existing().participants &&
+          incoming().jobId == existing().jobId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().participants == existing().participants &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().status == 'blocked' &&
+          incoming().blockedBy == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'blockedBy', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(conversationId) && isAdmin();
+
+      // 7b. conversations/{conversationId}/messages (Master Gate checks parent conversation status != blocked)
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && (
+          request.auth.uid in resource.data.participants || isAdmin()
+        );
+        allow list: if isValidId(conversationId) && isSignedIn() && (
+          request.auth.uid in resource.data.participants || isAdmin()
+        );
+        allow create: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && isValidMessage(incoming(), conversationId) && (
+          isAdmin() ||
+          (
+            incoming().senderId == request.auth.uid &&
+            request.auth.uid in incoming().participants &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.status != 'blocked' &&
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'active' &&
+            request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+          )
+        );
+        // Messages are immutable except updating readBy receipt by a participant
+        allow update: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && isValidMessage(incoming(), conversationId) && (
+          isAdmin() ||
+          (
+            request.auth.uid in existing().participants &&
+            incoming().conversationId == existing().conversationId &&
+            incoming().senderId == existing().senderId &&
+            incoming().text == existing().text &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+          )
+        );
+        allow delete: if false;
+      }
+    }
+
+    // 8. savedJobs (Owner-scoped worker bookmarks)
+    match /savedJobs/{savedJobId} {
+      allow get: if isValidId(savedJobId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(savedJobId) && isSignedIn() && isValidSavedJob(incoming()) && (
+        isAdmin() ||
+        (incoming().workerId == request.auth.uid && incoming().createdAt == request.time)
+      );
+      allow update: if false;
+      allow delete: if isValidId(savedJobId) && isSignedIn() && (
+        existing().workerId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 9. reports (Any signed-in user can submit; only reporter or admin can read; admin reviews)
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        resource.data.reporterId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.reporterId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(reportId) && isSignedIn() && isValidReport(incoming()) && (
+        isAdmin() ||
+        (incoming().reporterId == request.auth.uid && incoming().status == 'open' && incoming().createdAt == request.time)
+      );
+      allow update: if isValidId(reportId) && isAdmin() && isValidReport(incoming());
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 10. offers (Contractor and addressed worker only)
+    match /offers/{offerId} {
+      allow get: if isValidId(offerId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(offerId) && isSignedIn() && isValidOffer(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().contractorId == request.auth.uid &&
+          incoming().status == 'invited' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/jobs/$(incoming().jobId))
+        )
+      );
+      allow update: if isValidId(offerId) && isSignedIn() && isValidOffer(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status in ['invited', 'negotiating'] &&
+          (existing().workerId == request.auth.uid || existing().contractorId == request.auth.uid) &&
+          incoming().jobId == existing().jobId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(offerId) && isAdmin();
+    }
+
+    // 11. deals (Locked agreements between worker and contractor)
+    match /deals/{dealId} {
+      allow get: if isValidId(dealId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(dealId) && isSignedIn() && isValidDeal(incoming()) && (
+        isAdmin() ||
+        (
+          (incoming().workerId == request.auth.uid || incoming().contractorId == request.auth.uid) &&
+          incoming().status == 'confirmed' &&
+          incoming().lockedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
+          exists(/databases/$(database)/documents/offers/$(incoming().offerId))
+        )
+      );
+      allow update: if isValidId(dealId) && isSignedIn() && isValidDeal(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status != 'cancelled' &&
+          (existing().workerId == request.auth.uid || existing().contractorId == request.auth.uid) &&
+          incoming().jobId == existing().jobId &&
+          incoming().offerId == existing().offerId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().finalWage == existing().finalWage &&
+          incoming().lockedAt == existing().lockedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(dealId) && isAdmin();
+    }
+
+    // 12. negotiations (Transcript & active offer only; NEVER stores private limits)
+    match /negotiations/{negotiationId} {
+      allow get: if isValidId(negotiationId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(negotiationId) && isSignedIn() && isValidNegotiation(incoming()) && (
+        isAdmin() ||
+        (
+          (incoming().workerId == request.auth.uid || incoming().contractorId == request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/offers/$(incoming().offerId))
+        )
+      );
+      allow update: if isValidId(negotiationId) && isSignedIn() && isValidNegotiation(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status == 'active' &&
+          (existing().workerId == request.auth.uid || existing().contractorId == request.auth.uid) &&
+          incoming().offerId == existing().offerId &&
+          incoming().jobId == existing().jobId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['currentOffer', 'roundCount', 'workerAccepted', 'contractorAccepted', 'terms', 'rounds', 'status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(negotiationId) && isAdmin();
+    }
+
+    // 13. ratings (Created only by a party to the deal; IMMUTABLE afterwards)
+    match /ratings/{ratingId} {
+      allow get: if isValidId(ratingId) && isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(ratingId) && isSignedIn() && isValidRating(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().fromUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isPartyToDeal(incoming().dealId)
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    // 14. disputes (Mediation between deal parties + admin review)
+    match /disputes/{disputeId} {
+      allow get: if isValidId(disputeId) && isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.workerId == request.auth.uid ||
+        resource.data.contractorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(disputeId) && isSignedIn() && isValidDispute(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().filedByUid == request.auth.uid &&
+          (incoming().workerId == request.auth.uid || incoming().contractorId == request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/deals/$(incoming().dealId))
+        )
+      );
+      allow update: if isValidId(disputeId) && isSignedIn() && isValidDispute(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status != 'resolved' &&
+          (existing().workerId == request.auth.uid || existing().contractorId == request.auth.uid) &&
+          incoming().dealId == existing().dealId &&
+          incoming().workerId == existing().workerId &&
+          incoming().contractorId == existing().contractorId &&
+          incoming().filedByUid == existing().filedByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['statements', 'summary', 'resolution', 'status', 'updatedAt']) &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(disputeId) && isAdmin();
+    }
+
+    // 15. notifications (Scoped to recipient)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (incoming().fromUid == request.auth.uid && incoming().createdAt == request.time)
+      );
+      allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (
+          existing().toUid == request.auth.uid &&
+          incoming().toUid == existing().toUid &&
+          incoming().fromUid == existing().fromUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'ttsSpoken'])
+        )
+      );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // 16. agentLogs (Server-only writes; scoped read)
+    match /agentLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (resource.data.actorUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.actorUid == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // 17. privateLimits (Strictly server-only — zero client read/write)
+    match /privateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
+    // 18. admins (Read own status or admin; never client-writable)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list, write: if false;
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "E Mazdoor Center",
+  "description": "Mobile-first, voice-first PWA connecting daily-wage workers and contractors in Pakistan using Urdu AI agents for onboarding, job intake, matching, negotiation, and trust.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

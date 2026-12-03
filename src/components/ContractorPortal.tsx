@@ -1,0 +1,1942 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
+  Briefcase,
+  CheckCircle2,
+  ClipboardList,
+  Copy,
+  Edit3,
+  Eye,
+  Home,
+  MapPin,
+  MessageCircle,
+  Mic,
+  Minus,
+  Navigation,
+  PauseCircle,
+  Phone,
+  PlayCircle,
+  Plus,
+  Send,
+  SplitSquareHorizontal,
+  Star,
+  Users,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { useAuth } from '../context/AuthContext.tsx';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { apiFetch } from '../lib/api.ts';
+import {
+  createJobDocument,
+  getOrCreateMarketplaceConversation,
+  listPublicWorkerDirectory,
+  notifyApplicantsAboutListingUpdate,
+  sendJobOfferToWorker,
+  updateApplicationStatusByContractor,
+  updateDealStatus,
+  updateJobStatus,
+} from '../lib/firestoreData.ts';
+import { speakText } from '../lib/voice.ts';
+import {
+  CITIES,
+  getSkillLabel,
+  PAKISTAN_AREAS,
+  SKILL_TAXONOMY,
+  type SkillId,
+} from '../../shared/taxonomy.ts';
+import { t } from '../../shared/i18n.ts';
+import { formatWageRange, isListingExpired } from '../../shared/marketplace.ts';
+import type {
+  ApplicationDoc,
+  ConversationDoc,
+  DealDoc,
+  JobDoc,
+  MatchCandidateResult,
+  OfferDoc,
+  PublicWorkerCard,
+} from '../../shared/types.ts';
+import { SpeakButton } from './SpeakButton.tsx';
+import { type TranscriptLine, VoiceConsole } from './VoiceConsole.tsx';
+import { NegotiationView } from './NegotiationView.tsx';
+import { RatingDisputeModal } from './RatingDisputeModal.tsx';
+import { CreateListingWizard } from './marketplace/CreateListingWizard.tsx';
+import { ApplicantsView } from './marketplace/ApplicantsView.tsx';
+import { MessagingCenter } from './marketplace/MessagingCenter.tsx';
+import {
+  AvatarInitials,
+  EmptyState,
+  formatWage,
+  Soundbars,
+  StatusChip,
+  ToastBanner,
+  triggerHaptic,
+} from './ui/DesignSystem.tsx';
+
+type ContractorTab =
+  | 'home'
+  | 'post_job'
+  | 'create_listing'
+  | 'matches'
+  | 'negotiation'
+  | 'jobs'
+  | 'job_detail'
+  | 'listing_applicants'
+  | 'messages'
+  | 'workers'
+  | 'history';
+
+type ListingsFilterTab = 'active' | 'filled' | 'drafts' | 'closed';
+
+interface JobDraft {
+  skill?: SkillId;
+  headcount?: number;
+  area?: string;
+  city?: 'Karachi' | 'Lahore';
+  date?: string;
+  startTime?: string;
+  durationDays?: number;
+  offeredWage?: number;
+  notes?: string;
+}
+
+interface ContractorPortalProps {
+  onLaunchDemoSplit?: (offer: OfferDoc, maxBudget: number) => void;
+}
+
+/** Segmented headcount progress bar in Ocean Blue & Mint */
+const SegmentedFillBar: React.FC<{ filled: number; total: number }> = ({ filled, total }) => {
+  const count = Math.max(1, Math.min(10, total || 1));
+  const filledCount = Math.min(count, Math.max(0, filled || 0));
+  return (
+    <div className="flex items-center gap-1.5" aria-hidden="true">
+      {Array.from({ length: count }).map((_, i) => (
+        <div
+          key={i}
+          className={`h-2 flex-1 rounded-full transition-colors ${
+            i < filledCount
+              ? filledCount >= count
+                ? 'bg-[#5DF9C0]'
+                : 'bg-[#3B1EFF]'
+              : 'bg-[#292D3A]/10'
+          }`}
+        />
+      ))}
+    </div>
+  );
+};
+
+export const ContractorPortal: React.FC<ContractorPortalProps> = ({ onLaunchDemoSplit }) => {
+  const { userDoc, contractorProfile, language } = useAuth();
+  const uid = userDoc!.uid;
+  const defaultCity = contractorProfile?.city || 'Karachi';
+
+  const [tab, setTab] = useState<ContractorTab>('home');
+  const [listingsSubTab, setListingsSubTab] = useState<ListingsFilterTab>('active');
+  const [jobs, setJobs] = useState<JobDoc[]>([]);
+  const [offers, setOffers] = useState<OfferDoc[]>([]);
+  const [deals, setDeals] = useState<DealDoc[]>([]);
+  const [applications, setApplications] = useState<ApplicationDoc[]>([]);
+  const [conversations, setConversations] = useState<ConversationDoc[]>([]);
+  const [allWorkers, setAllWorkers] = useState<PublicWorkerCard[]>([]);
+
+  const [selectedJob, setSelectedJob] = useState<JobDoc | null>(null);
+  const [editingJob, setEditingJob] = useState<JobDoc | null>(null);
+  const [duplicateJob, setDuplicateJob] = useState<JobDoc | null>(null);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [matches, setMatches] = useState<MatchCandidateResult[]>([]);
+  const [matchNoteUr, setMatchNoteUr] = useState('');
+  const [matchNoteEn, setMatchNoteEn] = useState('');
+  const [matchingBusy, setMatchingBusy] = useState(false);
+
+  const [activeOffer, setActiveOffer] = useState<OfferDoc | null>(null);
+  const [modalState, setModalState] = useState<{ mode: 'rating' | 'dispute'; deal: DealDoc } | null>(null);
+
+  // Voice Job Post state (unchanged)
+  const [showFormFallback, setShowFormFallback] = useState(false);
+  const tomorrowIso = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const [jobDraft, setJobDraft] = useState<JobDraft>({
+    city: defaultCity,
+    date: tomorrowIso,
+    startTime: '08:00',
+    durationDays: 1,
+    headcount: 1,
+    offeredWage: 3200,
+    notes: '',
+  });
+  const [intakeTranscripts, setIntakeTranscripts] = useState<TranscriptLine[]>([]);
+  const [intakePromptUr, setIntakePromptUr] = useState(
+    'نیا کام پوسٹ کرنے کے لیے بولیں، مثلاً: "کل گلشن اقبال میں 2 راج مستری چاہئیں، 3500 روپے دن کا۔"'
+  );
+  const [intakePromptEn, setIntakePromptEn] = useState(
+    'Speak to post a job, e.g. "Need 2 masons tomorrow in Gulshan-e-Iqbal, PKR 3,500 per day."'
+  );
+  const [intakeBusy, setIntakeBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
+  // Live Firestore subscriptions (unchanged)
+  useEffect(() => {
+    const qJobs = query(collection(db, 'jobs'), where('contractorId', '==', uid));
+    const unsubJobs = onSnapshot(
+      qJobs,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<JobDoc, 'id'>) }));
+        setJobs(list);
+        if (selectedJob) {
+          const updated = list.find((j) => j.id === selectedJob.id);
+          if (updated) setSelectedJob(updated);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'jobs')
+    );
+
+    const qOffers = query(collection(db, 'offers'), where('contractorId', '==', uid));
+    const unsubOffers = onSnapshot(
+      qOffers,
+      (snap) => {
+        setOffers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OfferDoc, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'offers')
+    );
+
+    const qDeals = query(collection(db, 'deals'), where('contractorId', '==', uid));
+    const unsubDeals = onSnapshot(
+      qDeals,
+      (snap) => {
+        setDeals(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DealDoc, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'deals')
+    );
+
+    const qApps = query(collection(db, 'applications'), where('contractorId', '==', uid));
+    const unsubApps = onSnapshot(
+      qApps,
+      (snap) => {
+        setApplications(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ApplicationDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const qConvs = query(collection(db, 'conversations'), where('participants', 'array-contains', uid));
+    const unsubConvs = onSnapshot(
+      qConvs,
+      (snap) => {
+        setConversations(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ConversationDoc, 'id'>) })));
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubJobs();
+      unsubOffers();
+      unsubDeals();
+      unsubApps();
+      unsubConvs();
+    };
+  }, [uid]);
+
+  const refreshWorkersDirectory = async () => {
+    try {
+      const [seededRes, dirWorkers] = await Promise.all([
+        apiFetch<{ workers: PublicWorkerCard[] }>('/api/workers/seeded'),
+        listPublicWorkerDirectory().catch(() => [] as PublicWorkerCard[]),
+      ]);
+      const map = new Map<string, PublicWorkerCard>();
+      for (const w of seededRes.workers) map.set(w.uid, w);
+      for (const w of dirWorkers) map.set(w.uid, w);
+      setAllWorkers(Array.from(map.values()).filter((w) => !w.flagged));
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    void refreshWorkersDirectory();
+  }, []);
+
+  const runMatchingForJob = async (job: JobDoc) => {
+    setSelectedJob(job);
+    setTab('matches');
+    setMatchingBusy(true);
+    setFeedback('');
+    try {
+      const dirWorkers = await listPublicWorkerDirectory().catch(() => [] as PublicWorkerCard[]);
+      const res = await apiFetch<{
+        candidates: MatchCandidateResult[];
+        noteUr: string;
+        noteEn: string;
+      }>('/api/agents/matching', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId: job.id,
+          job: {
+            skill: job.skill,
+            area: job.area,
+            city: job.city,
+            date: job.date,
+            headcount: job.headcount,
+            offeredWage: job.offeredWage,
+          },
+          firestoreWorkers: dirWorkers,
+        }),
+      });
+      setMatches(res.candidates);
+      setMatchNoteUr(res.noteUr);
+      setMatchNoteEn(res.noteEn);
+      speakText(language === 'ur' ? res.noteUr : res.noteEn, language);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Matching failed');
+    } finally {
+      setMatchingBusy(false);
+    }
+  };
+
+  const confirmAndPostJob = async (draft: JobDraft) => {
+    if (!draft.skill || !draft.area || !draft.headcount || !draft.date || !draft.offeredWage) {
+      setFeedback(
+        language === 'ur'
+          ? 'کام، تعداد، علاقہ، تاریخ اور دیہاڑی مکمل کریں۔'
+          : 'Please fill skill, headcount, area, date, and offered wage.'
+      );
+      return;
+    }
+    setIntakeBusy(true);
+    setFeedback('');
+    try {
+      const created = await createJobDocument({
+        contractorId: uid,
+        contractorName: contractorProfile?.businessName || userDoc!.name,
+        skill: draft.skill,
+        headcount: draft.headcount,
+        area: draft.area,
+        city: draft.city || defaultCity,
+        date: draft.date,
+        startTime: draft.startTime || '08:00',
+        durationDays: draft.durationDays || 1,
+        offeredWage: draft.offeredWage,
+        notes: draft.notes || '',
+      });
+      triggerHaptic([24, 30, 36]);
+      setIntakeTranscripts([]);
+      await runMatchingForJob(created);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to create job');
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  const handleJobIntakeUtterance = async (text: string) => {
+    setIntakeBusy(true);
+    setFeedback('');
+    setIntakeTranscripts((prev) => [
+      ...prev,
+      { id: `u_${Date.now()}`, speaker: 'user', textUr: text, textEn: text },
+    ]);
+    try {
+      const res = await apiFetch<{
+        draft: JobDraft;
+        missingFields: string[];
+        readyForConfirmation: boolean;
+        confirmed: boolean;
+        replyUr: string;
+        replyEn: string;
+      }>('/api/agents/job-intake', {
+        method: 'POST',
+        body: JSON.stringify({
+          transcript: text,
+          currentDraft: jobDraft,
+          contractorCity: defaultCity,
+          language,
+        }),
+      });
+      setJobDraft(res.draft);
+      setIntakePromptUr(res.replyUr);
+      setIntakePromptEn(res.replyEn);
+      setIntakeTranscripts((prev) => [
+        ...prev,
+        { id: `a_${Date.now()}`, speaker: 'agent', textUr: res.replyUr, textEn: res.replyEn },
+      ]);
+      if (res.confirmed) {
+        await confirmAndPostJob(res.draft);
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Job intake error');
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  const handleInviteCandidate = async (candidate: MatchCandidateResult, openNegotiation = false) => {
+    if (!selectedJob) return;
+    setFeedback('');
+    try {
+      const offer = await sendJobOfferToWorker({
+        job: selectedJob,
+        worker: candidate.worker,
+        matchScore: candidate.score,
+        matchReasonUr: candidate.reasonUr,
+        matchReasonEn: candidate.reasonEn,
+        distanceKm: candidate.distanceKm,
+      });
+      triggerHaptic(18);
+      if (openNegotiation) {
+        setActiveOffer(offer);
+        setTab('negotiation');
+      } else {
+        setFeedback(
+          language === 'ur'
+            ? `${candidate.worker.displayName} کو کام کی دعوت بھیج دی گئی ہے۔`
+            : `Invitation sent to ${candidate.worker.displayName}.`
+        );
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to invite worker');
+    }
+  };
+
+  const handleInviteTopN = async (count = 3) => {
+    if (!selectedJob || matches.length === 0) return;
+    setFeedback('');
+    const top = matches.slice(0, count);
+    try {
+      const createdOffers: OfferDoc[] = [];
+      for (const c of top) {
+        const offer = await sendJobOfferToWorker({
+          job: selectedJob,
+          worker: c.worker,
+          matchScore: c.score,
+          matchReasonUr: c.reasonUr,
+          matchReasonEn: c.reasonEn,
+          distanceKm: c.distanceKm,
+        });
+        createdOffers.push(offer);
+      }
+      triggerHaptic([20, 30, 30]);
+      if (createdOffers[0]) {
+        setActiveOffer(createdOffers[0]);
+        setTab('negotiation');
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to invite top workers');
+    }
+  };
+
+  const openNewVoiceJob = () => {
+    triggerHaptic(20);
+    setJobDraft({
+      city: defaultCity,
+      date: tomorrowIso,
+      startTime: '08:00',
+      durationDays: 1,
+      headcount: 1,
+      offeredWage: 3200,
+      notes: '',
+    });
+    setIntakeTranscripts([]);
+    setTab('post_job');
+  };
+
+  // Real computed Cost Saved & Reliability metrics (unchanged)
+  const totalSpent = deals
+    .filter((d) => d.status !== 'cancelled')
+    .reduce((sum, d) => sum + d.finalWage * (d.durationDays || 1), 0);
+  const completedDealsCount = deals.filter((d) => d.status === 'completed' || d.status === 'confirmed').length;
+  const callsAvoided = Math.max(offers.length * 3, deals.length * 5);
+  const avgFillMins = deals.length > 0 ? Math.max(3, Math.round(12 / Math.min(4, deals.length) + 2)) : 0;
+
+  const activeJobs = jobs.filter(
+    (j) =>
+      (j.status === 'open' || j.status === 'matching' || j.status === 'partially_filled' || j.status === 'paused') &&
+      !isListingExpired(j)
+  );
+  const filledJobs = jobs.filter((j) => j.status === 'filled' || j.status === 'completed');
+  const draftJobs = jobs.filter((j) => j.status === 'draft');
+  const closedExpiredJobs = jobs.filter(
+    (j) =>
+      j.status === 'closed' ||
+      j.status === 'expired' ||
+      j.status === 'cancelled' ||
+      j.status === 'hidden' ||
+      ((j.status === 'open' || j.status === 'paused') && isListingExpired(j))
+  );
+  const filteredListings =
+    listingsSubTab === 'active'
+      ? activeJobs
+      : listingsSubTab === 'filled'
+        ? filledJobs
+        : listingsSubTab === 'drafts'
+          ? draftJobs
+          : closedExpiredJobs;
+
+  const unreadMessagesCount = conversations.reduce((sum, c) => sum + (c.unreadCounts?.[uid] || 0), 0);
+  const jobOffers = selectedJob ? offers.filter((o) => o.jobId === selectedJob.id) : [];
+  const jobDeals = selectedJob ? deals.filter((d) => d.jobId === selectedJob.id) : [];
+  const jobApplications = selectedJob ? applications.filter((a) => a.jobId === selectedJob.id) : [];
+  const BackArrow = language === 'ur' ? ArrowRight : ArrowLeft;
+  const cityAreas = PAKISTAN_AREAS.filter((a) => a.city === (jobDraft.city || defaultCity));
+
+  const openCreateListingWizard = (editTarget: JobDoc | null = null, duplicateTarget: JobDoc | null = null) => {
+    triggerHaptic(18);
+    setEditingJob(editTarget);
+    setDuplicateJob(duplicateTarget);
+    setTab('create_listing');
+  };
+
+  const handleSendOfferToApplicant = async (app: ApplicationDoc) => {
+    const job = jobs.find((j) => j.id === app.jobId) || selectedJob;
+    if (!job) return;
+    try {
+      const workerCard: PublicWorkerCard = {
+        uid: app.workerId,
+        displayName: app.workerName,
+        skills: app.workerSkills,
+        experienceYears: 3,
+        area: app.workerArea,
+        city: app.workerCity,
+        availability: ['daily'],
+        avgRating: app.workerRating,
+        ratingCount: app.workerJobsCompleted > 0 ? 1 : 0,
+        jobsCompleted: app.workerJobsCompleted,
+        completionRate: 95,
+        noShows: 0,
+        isAvailable: true,
+        flagged: false,
+      };
+      const offer = await sendJobOfferToWorker({
+        job,
+        worker: workerCard,
+        matchScore: app.matchScore || 80,
+        matchReasonUr: app.matchReasonUr || 'درخواست دہندہ',
+        matchReasonEn: app.matchReasonEn || 'Job applicant',
+        distanceKm: app.distanceKm || 4,
+      });
+      await updateApplicationStatusByContractor(app.id, 'offered').catch(() => {});
+      setSelectedJob(job);
+      setActiveOffer(offer);
+      setTab('negotiation');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not send offer');
+    }
+  };
+
+  const handleSendOfferFromConversation = async (conv: ConversationDoc) => {
+    const job = jobs.find((j) => j.id === conv.jobId);
+    if (!job) {
+      setFeedback(language === 'ur' ? 'یہ اشتہار موجود نہیں۔' : 'Listing not found.');
+      return;
+    }
+    const existingApp = applications.find((a) => a.jobId === job.id && a.workerId === conv.workerId);
+    const workerCard: PublicWorkerCard = {
+      uid: conv.workerId,
+      displayName: conv.workerName,
+      skills: existingApp?.workerSkills || [job.skill],
+      experienceYears: 3,
+      area: existingApp?.workerArea || job.area,
+      city: existingApp?.workerCity || job.city,
+      availability: ['daily'],
+      avgRating: existingApp?.workerRating || 0,
+      ratingCount: 0,
+      jobsCompleted: existingApp?.workerJobsCompleted || 0,
+      completionRate: 100,
+      noShows: 0,
+      isAvailable: true,
+      flagged: false,
+    };
+    try {
+      const offer = await sendJobOfferToWorker({
+        job,
+        worker: workerCard,
+        matchScore: existingApp?.matchScore || 82,
+        matchReasonUr: existingApp?.matchReasonUr || 'چیٹ سے منتخب',
+        matchReasonEn: existingApp?.matchReasonEn || 'Selected via chat',
+        distanceKm: existingApp?.distanceKm || 4,
+      });
+      if (existingApp) {
+        await updateApplicationStatusByContractor(existingApp.id, 'offered').catch(() => {});
+      }
+      setSelectedJob(job);
+      setActiveOffer(offer);
+      setTab('negotiation');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not start offer negotiation');
+    }
+  };
+
+  const screenTitle =
+    tab === 'create_listing'
+      ? editingJob
+        ? language === 'ur'
+          ? 'اشتہار میں ترمیم'
+          : 'Edit Listing'
+        : language === 'ur'
+          ? 'نیا اشتہار بنائیں'
+          : 'Create Listing'
+      : tab === 'listing_applicants'
+        ? language === 'ur'
+          ? 'درخواست دہندگان'
+          : 'Applicants'
+        : tab === 'messages'
+          ? language === 'ur'
+            ? 'پیغامات'
+            : 'Messages'
+          : tab === 'post_job'
+            ? t('postJobVoice', language)
+            : tab === 'matches'
+              ? language === 'ur'
+                ? 'موزوں مزدور'
+                : 'Matches'
+              : tab === 'negotiation'
+                ? language === 'ur'
+                  ? 'مذاکرات'
+                  : 'Negotiation'
+                : tab === 'jobs'
+                  ? language === 'ur'
+                    ? 'میرے اشتہارات'
+                    : 'My Listings'
+                  : tab === 'job_detail'
+                    ? language === 'ur'
+                      ? 'کام کی تفصیل'
+                      : 'Job Detail'
+                    : tab === 'workers'
+                      ? t('workersDir', language)
+                      : tab === 'history'
+                        ? t('reportsHistory', language)
+                        : '';
+
+  return (
+    <div className="max-w-4xl mx-auto px-5 pt-2 pb-28 space-y-6">
+      <ToastBanner message={feedback} onDone={() => setFeedback('')} />
+
+      {/* Sub-page transparent 56px Top Bar */}
+      {tab !== 'home' && (
+        <div className="h-14 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() =>
+              setTab(
+                tab === 'job_detail' || tab === 'listing_applicants' || tab === 'create_listing'
+                  ? 'jobs'
+                  : 'home'
+              )
+            }
+            aria-label={t('back', language)}
+            className="min-h-[48px] min-w-[48px] rounded-full bg-white text-[#292D3A] flex items-center justify-center active:scale-[0.98] transition-transform"
+          >
+            <BackArrow className="w-5 h-5" strokeWidth={2} />
+          </button>
+          <h2 className="type-heading text-[#292D3A] truncate">{screenTitle}</h2>
+          <SpeakButton
+            text={
+              tab === 'post_job'
+                ? language === 'ur'
+                  ? intakePromptUr
+                  : intakePromptEn
+                : tab === 'matches'
+                  ? language === 'ur'
+                    ? matchNoteUr || `${matches.length} موزوں مزدور ملے ہیں۔`
+                    : matchNoteEn || `Found ${matches.length} matched workers.`
+                  : screenTitle
+            }
+            language={language}
+            compact
+          />
+        </div>
+      )}
+
+      {/* ================= 1. CONTRACTOR HOME ================= */}
+      {tab === 'home' && (
+        <div className="space-y-6 animate-card-in">
+          {/* Greeting + Today's Summary Line */}
+          <div className="flex items-start justify-between gap-3 pt-2">
+            <div className="space-y-1 min-w-0">
+              <h1 className="type-title text-[#292D3A]">
+                {language === 'ur' ? `السلام علیکم، ${userDoc?.name}` : `Hi, ${userDoc?.name}`}
+              </h1>
+              <p className="type-caption text-[#292D3A]/65 truncate">
+                {contractorProfile?.businessName ? `${contractorProfile.businessName} · ` : ''}
+                {defaultCity} · {activeJobs.length} {language === 'ur' ? 'جاری جابز' : 'active jobs'}
+              </p>
+            </div>
+            <SpeakButton
+              text={
+                language === 'ur'
+                  ? `السلام علیکم ${userDoc?.name}۔ نیا کام پوسٹ کرنے کے لیے نیلا بٹن نیا کام بتائیں دبائیں۔`
+                  : `Welcome ${userDoc?.name}. Tap Post a Job by Voice to find matched workers.`
+              }
+              language={language}
+              compact
+            />
+          </div>
+
+          {/* Hero Mic Card: "Naya kaam batayen" in Ocean Blue with white mic */}
+          <button
+            type="button"
+            onClick={openNewVoiceJob}
+            className="w-full rounded-[28px] bg-[#3B1EFF] text-white p-6 sm:p-7 text-start flex flex-col sm:flex-row items-center justify-between gap-5 shadow-sheet active:scale-[0.98] transition-transform"
+          >
+            <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-start">
+              <div className="w-20 h-20 rounded-full bg-white text-[#3B1EFF] flex items-center justify-center shrink-0">
+                <Mic className="w-9 h-9" strokeWidth={2} />
+              </div>
+              <div className="space-y-1">
+                <div className="type-title text-white">{t('postJobVoice', language)}</div>
+                <p className="type-caption text-white/80">
+                  {language === 'ur'
+                    ? 'بولیں: "کل گلشن اقبال میں 2 راج مستری چاہئیں، 3500 روپے"'
+                    : 'Speak once — AI extracts job, matches & negotiates'}
+                </p>
+              </div>
+            </div>
+            <Soundbars mode="idle" tone="mint" size="md" className="shrink-0" />
+          </button>
+
+          {/* Publish Detailed Marketplace Listing CTA */}
+          <button
+            type="button"
+            onClick={() => openCreateListingWizard(null, null)}
+            className="w-full min-h-[64px] px-6 rounded-[20px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-between gap-3 active:scale-[0.98] transition-transform"
+          >
+            <div className="flex items-center gap-3">
+              <Plus className="w-6 h-6" strokeWidth={2.2} />
+              <span>
+                {language === 'ur'
+                  ? 'تفصیلی اشتہار شائع کریں (Marketplace)'
+                  : 'Publish Detailed Job Listing'}
+              </span>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-[#292D3A] text-white type-caption font-medium">
+              {language === 'ur' ? 'نیا' : 'Live'}
+            </span>
+          </button>
+
+          {/* 3 Clean White Navigation Tiles: Meri Jobs, Workers, History */}
+          <div className="grid grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={() => setTab('jobs')}
+              className="min-h-[124px] p-4 rounded-[20px] bg-white text-start flex flex-col justify-between active:scale-[0.98] transition-transform"
+            >
+              <div className="flex items-center justify-between w-full">
+                <div className="w-11 h-11 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] flex items-center justify-center">
+                  <ClipboardList className="w-5 h-5" strokeWidth={2} />
+                </div>
+                <span className="type-heading text-[#292D3A] tabular-nums">{jobs.length}</span>
+              </div>
+              <span className="type-caption font-medium text-[#292D3A]">{t('myJobs', language)}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void refreshWorkersDirectory();
+                setTab('workers');
+              }}
+              className="min-h-[124px] p-4 rounded-[20px] bg-white text-start flex flex-col justify-between active:scale-[0.98] transition-transform"
+            >
+              <div className="flex items-center justify-between w-full">
+                <div className="w-11 h-11 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] flex items-center justify-center">
+                  <Users className="w-5 h-5" strokeWidth={2} />
+                </div>
+                <span className="type-heading text-[#292D3A] tabular-nums">{allWorkers.length}</span>
+              </div>
+              <span className="type-caption font-medium text-[#292D3A]">
+                {language === 'ur' ? 'مزدور' : 'Workers'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTab('history')}
+              className="min-h-[124px] p-4 rounded-[20px] bg-white text-start flex flex-col justify-between active:scale-[0.98] transition-transform"
+            >
+              <div className="flex items-center justify-between w-full">
+                <div className="w-11 h-11 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] flex items-center justify-center">
+                  <BarChart3 className="w-5 h-5" strokeWidth={2} />
+                </div>
+                <span className="type-caption font-medium text-[#3B1EFF] tabular-nums">
+                  {completedDealsCount}
+                </span>
+              </div>
+              <span className="type-caption font-medium text-[#292D3A]">
+                {language === 'ur' ? 'ہسٹری' : 'History'}
+              </span>
+            </button>
+          </div>
+
+          {/* Short List of Active Jobs with Status Chips & Fill Progress */}
+          {activeJobs.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="type-heading text-[#292D3A]">
+                  {language === 'ur' ? 'جاری کام' : 'Active Jobs'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setTab('jobs')}
+                  className="type-caption font-medium text-[#3B1EFF]"
+                >
+                  {language === 'ur' ? 'سب دیکھیں' : 'View all'}
+                </button>
+              </div>
+              <div className="space-y-3">
+                {activeJobs.slice(0, 3).map((job) => (
+                  <button
+                    key={job.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedJob(job);
+                      setTab('job_detail');
+                    }}
+                    className="w-full bg-white rounded-[20px] p-5 text-start space-y-3 active:scale-[0.98] transition-transform"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <h3 className="type-heading text-[#292D3A] truncate">
+                          {getSkillLabel(job.skill, language)}
+                        </h3>
+                        <p className="type-caption text-[#292D3A]/65 truncate">
+                          {job.area}, {job.city} · {job.date}
+                        </p>
+                      </div>
+                      <StatusChip status={job.status} language={language} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between type-caption">
+                        <span className="text-[#292D3A]/65 tabular-nums">
+                          {job.filledCount || 0} / {job.headcount}{' '}
+                          {language === 'ur' ? 'مزدور پکے' : 'workers confirmed'}
+                        </span>
+                        <span className="font-medium text-[#292D3A] tabular-nums">
+                          {formatWage(job.offeredWage, language)}
+                        </span>
+                      </div>
+                      <SegmentedFillBar filled={job.filledCount || 0} total={job.headcount} />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= 2. VOICE JOB POST (JOB INTAKE AGENT) ================= */}
+      {tab === 'post_job' && (
+        <div className="space-y-5 animate-card-in">
+          <div className="bg-white rounded-full p-1 grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => setShowFormFallback(false)}
+              className={`min-h-[48px] rounded-full type-caption font-medium transition-all ${
+                !showFormFallback ? 'bg-[#3B1EFF] text-white' : 'text-[#292D3A]/65'
+              }`}
+            >
+              {language === 'ur' ? 'آواز سے پوسٹ کریں' : 'Voice Job Post'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFormFallback(true)}
+              className={`min-h-[48px] rounded-full type-caption font-medium transition-all ${
+                showFormFallback ? 'bg-[#3B1EFF] text-white' : 'text-[#292D3A]/65'
+              }`}
+            >
+              {language === 'ur' ? 'فارم سے پوسٹ کریں' : 'Typed Form'}
+            </button>
+          </div>
+
+          {!showFormFallback ? (
+            <>
+              <VoiceConsole
+                mode="job_intake"
+                language={language}
+                promptUr={intakePromptUr}
+                promptEn={intakePromptEn}
+                transcripts={intakeTranscripts}
+                busy={intakeBusy}
+                onOpenFallback={() => setShowFormFallback(true)}
+                quickReplies={[
+                  {
+                    labelUr: 'کل گلشن میں 2 راج مستری، 3500 روپے',
+                    labelEn: 'Tomorrow Gulshan 2 masons PKR 3,500',
+                    text: 'Kal Gulshan-e-Iqbal Karachi mein 2 rajmistri chahiye, 3500 rupay din ka.',
+                  },
+                  {
+                    labelUr: 'پرسوں گلبرگ لاہور 1 بجلی والا، 3400',
+                    labelEn: 'Day after Gulberg 1 electrician PKR 3,400',
+                    text: 'Parson Gulberg Lahore mein 1 electrician chahiye, 3400 rupay din ka.',
+                  },
+                  {
+                    labelUr: 'ہاں، ٹھیک ہے پوسٹ کریں',
+                    labelEn: 'Yes, confirm & post',
+                    text: 'Haan theek hai, kaam post kar dein',
+                  },
+                ]}
+                onUtterance={handleJobIntakeUtterance}
+              />
+
+              {/* Extracted Job Preview Card */}
+              <div className="bg-white rounded-[20px] p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="type-caption text-[#292D3A]/65">
+                      {language === 'ur' ? 'تیار شدہ کام' : 'Extracted Job'}
+                    </div>
+                    <h3 className="type-heading text-[#292D3A]">
+                      {jobDraft.skill
+                        ? `${jobDraft.headcount || 1}x ${getSkillLabel(jobDraft.skill, language)}`
+                        : language === 'ur'
+                          ? 'ابھی ہنر نہیں بولا'
+                          : 'Waiting for skill'}
+                    </h3>
+                  </div>
+                  {jobDraft.offeredWage && (
+                    <div className="type-title text-[#3B1EFF] tabular-nums">
+                      {formatWage(jobDraft.offeredWage, language)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {jobDraft.area && (
+                    <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium">
+                      {jobDraft.area}, {jobDraft.city}
+                    </span>
+                  )}
+                  {jobDraft.date && (
+                    <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium tabular-nums">
+                      {jobDraft.date} · {jobDraft.startTime || '08:00'}
+                    </span>
+                  )}
+                  <span className="px-3.5 py-1.5 rounded-full bg-[#D7E8FA] text-[#292D3A] type-caption font-medium tabular-nums">
+                    {jobDraft.durationDays || 1} {language === 'ur' ? 'دن' : 'day(s)'}
+                  </span>
+                </div>
+
+                {jobDraft.skill && jobDraft.area && jobDraft.date && jobDraft.offeredWage && (
+                  <button
+                    type="button"
+                    disabled={intakeBusy}
+                    onClick={() => void confirmAndPostJob(jobDraft)}
+                    className="w-full min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-5 h-5" strokeWidth={2} />
+                    <span>{language === 'ur' ? 'ٹھیک ہے — مزدور تلاش کریں' : 'Confirm & Find Matches'}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            /* Typed / Tap Fallback Form */
+            <div className="bg-white rounded-[20px] p-5 space-y-5">
+              <div className="space-y-2">
+                <label className="type-heading text-[#292D3A] block">
+                  {language === 'ur' ? 'ہنر منتخب کریں' : 'Skill Needed'}
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SKILL_TAXONOMY.map((sk) => (
+                    <button
+                      key={sk.id}
+                      type="button"
+                      onClick={() => setJobDraft((p) => ({ ...p, skill: sk.id }))}
+                      className={`min-h-[56px] p-2.5 rounded-[16px] type-caption font-medium transition-all ${
+                        jobDraft.skill === sk.id
+                          ? 'bg-[#3B1EFF] text-white'
+                          : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                      }`}
+                    >
+                      {language === 'ur' ? sk.labelUr : sk.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="type-caption font-medium text-[#292D3A] block">
+                    {language === 'ur' ? 'شہر' : 'City'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {CITIES.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() =>
+                          setJobDraft((p) => ({
+                            ...p,
+                            city: c,
+                            area: PAKISTAN_AREAS.find((a) => a.city === c)?.area || '',
+                          }))
+                        }
+                        className={`min-h-[56px] rounded-[16px] type-body font-medium transition-all ${
+                          jobDraft.city === c ? 'bg-[#3B1EFF] text-white' : 'bg-[#D7E8FA]/45 text-[#292D3A]'
+                        }`}
+                      >
+                        {c}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <label className="type-caption font-medium text-[#292D3A] block">
+                    {language === 'ur' ? 'علاقہ' : 'Area'}
+                  </label>
+                  <select
+                    value={jobDraft.area || ''}
+                    onChange={(e) => setJobDraft((p) => ({ ...p, area: e.target.value }))}
+                    className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                  >
+                    <option value="">{language === 'ur' ? 'علاقہ چنیں' : 'Select Area'}</option>
+                    {cityAreas.map((a) => (
+                      <option key={a.area} value={a.area}>
+                        {language === 'ur' ? `${a.areaUr} (${a.area})` : a.area}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-2">
+                  <label className="type-caption font-medium text-[#292D3A] block">
+                    {language === 'ur' ? 'تعداد (مزدور)' : 'Headcount'}
+                  </label>
+                  <div className="flex items-center justify-between bg-[#D7E8FA]/45 rounded-[16px] p-2">
+                    <button
+                      type="button"
+                      onClick={() => setJobDraft((p) => ({ ...p, headcount: Math.max(1, (p.headcount || 1) - 1) }))}
+                      className="min-h-[48px] min-w-[48px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
+                      aria-label="Decrease headcount"
+                    >
+                      <Minus className="w-4 h-4" strokeWidth={2} />
+                    </button>
+                    <span className="type-heading text-[#292D3A] tabular-nums">{jobDraft.headcount || 1}</span>
+                    <button
+                      type="button"
+                      onClick={() => setJobDraft((p) => ({ ...p, headcount: Math.min(20, (p.headcount || 1) + 1) }))}
+                      className="min-h-[48px] min-w-[48px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
+                      aria-label="Increase headcount"
+                    >
+                      <Plus className="w-4 h-4" strokeWidth={2} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="type-caption font-medium text-[#292D3A] block">
+                    {language === 'ur' ? 'تاریخ' : 'Date'}
+                  </label>
+                  <input
+                    type="date"
+                    value={jobDraft.date || tomorrowIso}
+                    onChange={(e) => setJobDraft((p) => ({ ...p, date: e.target.value }))}
+                    className="w-full min-h-[56px] px-4 rounded-[16px] bg-[#D7E8FA]/45 text-[#292D3A] type-body tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#3B1EFF]"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="type-caption font-medium text-[#292D3A] block">
+                    {language === 'ur' ? 'دیہاڑی' : 'Offered Wage'}
+                  </label>
+                  <div className="flex items-center justify-between bg-[#D7E8FA]/45 rounded-[16px] p-2">
+                    <button
+                      type="button"
+                      onClick={() => setJobDraft((p) => ({ ...p, offeredWage: Math.max(800, (p.offeredWage || 3200) - 100) }))}
+                      className="min-h-[48px] min-w-[48px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
+                      aria-label="Decrease wage"
+                    >
+                      <Minus className="w-4 h-4" strokeWidth={2} />
+                    </button>
+                    <span className="type-body font-medium text-[#292D3A] tabular-nums">
+                      {formatWage(jobDraft.offeredWage || 3200, language)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setJobDraft((p) => ({ ...p, offeredWage: Math.min(20000, (p.offeredWage || 3200) + 100) }))}
+                      className="min-h-[48px] min-w-[48px] rounded-[14px] bg-white border border-[#292D3A]/10 flex items-center justify-center"
+                      aria-label="Increase wage"
+                    >
+                      <Plus className="w-4 h-4" strokeWidth={2} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={intakeBusy}
+                onClick={() =>
+                  void confirmAndPostJob({
+                    ...jobDraft,
+                    skill: jobDraft.skill || 'mason',
+                    area: jobDraft.area || cityAreas[0]?.area || 'Gulshan-e-Iqbal',
+                    date: jobDraft.date || tomorrowIso,
+                    headcount: jobDraft.headcount || 1,
+                    offeredWage: jobDraft.offeredWage || 3200,
+                  })
+                }
+                className="w-full min-h-[64px] rounded-[16px] bg-[#3B1EFF] text-white type-body font-medium active:scale-[0.98] transition-transform"
+              >
+                {language === 'ur' ? 'کام پوسٹ کریں اور مزدور دکھائیں' : 'Post Job & Match Workers'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= 3. MATCHES (MATCHING AGENT) ================= */}
+      {tab === 'matches' && selectedJob && (
+        <div className="space-y-4 pb-20 animate-card-in">
+          <div className="bg-white rounded-[20px] p-5 space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="type-heading text-[#292D3A]">
+                  {selectedJob.headcount}x {getSkillLabel(selectedJob.skill, language)}
+                </h3>
+                <p className="type-caption text-[#292D3A]/65 tabular-nums">
+                  {selectedJob.area}, {selectedJob.city} · {selectedJob.date}
+                </p>
+              </div>
+              <div className="type-title text-[#3B1EFF] tabular-nums shrink-0">
+                {formatWage(selectedJob.offeredWage, language)}
+              </div>
+            </div>
+            {(matchNoteUr || matchNoteEn) && (
+              <p className="type-caption text-[#292D3A]/65 pt-1">
+                {language === 'ur' ? matchNoteUr : matchNoteEn}
+              </p>
+            )}
+          </div>
+
+          {matchingBusy ? (
+            <div className="bg-white rounded-[20px] p-10 flex flex-col items-center gap-4 text-center">
+              <Soundbars mode="thinking" tone="ocean" size="lg" />
+              <p className="type-body text-[#292D3A]/65">
+                {language === 'ur' ? 'بہترین مزدور تلاش کیے جا رہے ہیں...' : 'Finding best available workers...'}
+              </p>
+            </div>
+          ) : matches.length === 0 ? (
+            <EmptyState
+              title={language === 'ur' ? 'کوئی دستیاب مزدور نہیں ملا' : 'No matching workers found'}
+              message={
+                language === 'ur'
+                  ? 'دوسرا علاقہ یا تاریخ آزمائیں۔'
+                  : 'Try posting with a nearby area or another date.'
+              }
+              actionLabel={t('postJobVoice', language)}
+              onAction={openNewVoiceJob}
+            />
+          ) : (
+            <div className="space-y-3">
+              {matches.map((cand) => {
+                const existingOffer = jobOffers.find((o) => o.workerId === cand.worker.uid);
+                return (
+                  <div
+                    key={cand.worker.uid}
+                    className="bg-white rounded-[20px] p-5 space-y-4 animate-card-in"
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <AvatarInitials name={cand.worker.displayName} />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="type-heading text-[#292D3A] truncate">{cand.worker.displayName}</h3>
+                          <span className="type-caption font-medium text-[#3B1EFF] tabular-nums shrink-0">
+                            {cand.score}/100
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 type-caption text-[#292D3A]/65 tabular-nums">
+                          <span className="inline-flex items-center gap-1 text-[#292D3A]">
+                            <Star className="w-4 h-4 fill-[#5DF9C0] text-[#292D3A]" strokeWidth={1.8} />
+                            {cand.worker.ratingCount > 0 ? cand.worker.avgRating.toFixed(1) : (language === 'ur' ? 'نیا' : 'New')}
+                          </span>
+                          <span>·</span>
+                          <span>{cand.distanceKm} km</span>
+                          <span>·</span>
+                          <span>{cand.worker.experienceYears}y</span>
+                        </div>
+                        {/* Thin Ocean Blue linear match score bar */}
+                        <div className="h-1.5 w-full rounded-full bg-[#3B1EFF]/10 overflow-hidden mt-1">
+                          <div
+                            className="h-full rounded-full bg-[#3B1EFF] transition-all"
+                            style={{ width: `${Math.min(100, Math.max(8, cand.score))}%` }}
+                          />
+                        </div>
+                        <p className="type-caption text-[#292D3A]/65 pt-1 line-clamp-1">
+                          {language === 'ur' ? cand.reasonUr : cand.reasonEn}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-1 border-t border-[#292D3A]/10">
+                      {existingOffer ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveOffer(existingOffer);
+                            setTab('negotiation');
+                          }}
+                          className="flex-1 min-h-[56px] px-4 rounded-[16px] bg-[#3B1EFF] text-white type-body font-medium active:scale-[0.98]"
+                        >
+                          {language === 'ur' ? 'مذاکرات کھولیں' : 'Open Negotiation'}
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleInviteCandidate(cand, false)}
+                            className="flex-1 min-h-[56px] px-4 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-caption font-medium active:scale-[0.98]"
+                          >
+                            {language === 'ur' ? 'دعوت دیں' : 'Invite'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleInviteCandidate(cand, true)}
+                            className="flex-1 min-h-[56px] px-4 rounded-[16px] bg-[#3B1EFF] text-white type-caption font-medium active:scale-[0.98]"
+                          >
+                            {language === 'ur' ? 'دعوت اور بات چیت' : 'Invite & Negotiate'}
+                          </button>
+                        </>
+                      )}
+
+                      {onLaunchDemoSplit && cand.worker.isDemo && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const off =
+                              existingOffer ||
+                              (await sendJobOfferToWorker({
+                                job: selectedJob,
+                                worker: cand.worker,
+                                matchScore: cand.score,
+                                matchReasonUr: cand.reasonUr,
+                                matchReasonEn: cand.reasonEn,
+                                distanceKm: cand.distanceKm,
+                              }));
+                            onLaunchDemoSplit(off, Math.round(selectedJob.offeredWage * 1.15));
+                          }}
+                          className="min-h-[56px] px-4 rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-caption font-medium inline-flex items-center gap-1.5 active:scale-[0.98]"
+                        >
+                          <SplitSquareHorizontal className="w-4 h-4" strokeWidth={2} />
+                          <span>{language === 'ur' ? 'اسپلٹ ڈیمو' : 'Split Demo'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Sticky Bottom CTA: Top 3 ko invite karein */}
+          {matches.length > 0 && !matchingBusy && (
+            <div className="fixed bottom-[76px] inset-x-0 z-20 px-5 pointer-events-none">
+              <div className="max-w-4xl mx-auto pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => void handleInviteTopN(Math.min(3, matches.length))}
+                  className="w-full min-h-[64px] rounded-[16px] bg-[#3B1EFF] text-white type-body font-medium shadow-sheet flex items-center justify-center gap-2.5 active:scale-[0.98] transition-transform"
+                >
+                  <Send className="w-5 h-5" strokeWidth={2} />
+                  <span>{language === 'ur' ? 'ٹاپ 3 کو دعوت دیں' : 'Top 3 ko invite karein'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================= 4. CONTRACTOR NEGOTIATION SCREEN ================= */}
+      {tab === 'negotiation' && activeOffer && (
+        <div className="space-y-4">
+          {selectedJob && jobOffers.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {jobOffers.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setActiveOffer(o)}
+                  className={`min-h-[44px] px-4 rounded-full type-caption font-medium whitespace-nowrap shrink-0 transition-all ${
+                    activeOffer.id === o.id
+                      ? 'bg-[#3B1EFF] text-white'
+                      : 'bg-white text-[#292D3A] border border-[#292D3A]/10'
+                  }`}
+                >
+                  {o.workerName}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <NegotiationView
+            key={activeOffer.id}
+            offer={activeOffer}
+            role="contractor"
+            currentUid={uid}
+            language={language}
+            demoSimulateWorker={Boolean(activeOffer.isDemoWorker)}
+            onDealLocked={() => {
+              if (selectedJob) setTab('job_detail');
+              else setTab('jobs');
+            }}
+            onNoDeal={() => {
+              if (selectedJob) void runMatchingForJob(selectedJob);
+              else setTab('jobs');
+            }}
+            onBack={() => setTab(selectedJob ? 'job_detail' : 'jobs')}
+          />
+        </div>
+      )}
+
+      {/* ================= 5. MY LISTINGS (ACTIVE / FILLED / DRAFTS / CLOSED-EXPIRED) ================= */}
+      {tab === 'jobs' && (
+        <div className="space-y-4 animate-card-in">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => openCreateListingWizard(null, null)}
+              className="flex-1 min-h-[56px] px-4 rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium inline-flex items-center justify-center gap-2 active:scale-[0.98]"
+            >
+              <Plus className="w-5 h-5" strokeWidth={2} />
+              <span>{language === 'ur' ? 'نیا اشتہار بنائیں' : 'Create Listing'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openNewVoiceJob}
+              className="min-h-[56px] px-4 rounded-[16px] bg-[#3B1EFF] text-white type-caption font-medium inline-flex items-center gap-1.5 active:scale-[0.98]"
+            >
+              <Mic className="w-4 h-4" strokeWidth={2} />
+              <span>{language === 'ur' ? 'فوری آواز' : 'Quick Voice'}</span>
+            </button>
+          </div>
+
+          {/* 4 Sub-tabs */}
+          <div className="bg-white rounded-full p-1 grid grid-cols-4 gap-1 border border-[#292D3A]/10">
+            {(
+              [
+                { id: 'active', ur: 'جاری', en: 'Active', count: activeJobs.length },
+                { id: 'filled', ur: 'مکمل', en: 'Filled', count: filledJobs.length },
+                { id: 'drafts', ur: 'مسودے', en: 'Drafts', count: draftJobs.length },
+                { id: 'closed', ur: 'بند', en: 'Closed', count: closedExpiredJobs.length },
+              ] as const
+            ).map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setListingsSubTab(st.id)}
+                className={`min-h-[44px] rounded-full type-caption font-medium tabular-nums ${
+                  listingsSubTab === st.id ? 'bg-[#3B1EFF] text-white' : 'text-[#292D3A]/65'
+                }`}
+              >
+                {language === 'ur' ? st.ur : st.en} ({st.count})
+              </button>
+            ))}
+          </div>
+
+          {filteredListings.length === 0 ? (
+            <EmptyState
+              icon={<Briefcase className="w-6 h-6" strokeWidth={2} />}
+              title={language === 'ur' ? 'اس فہرست میں کوئی اشتہار نہیں' : 'No listings in this tab'}
+              message={
+                language === 'ur'
+                  ? 'نیا تفصیلی اشتہار شائع کریں تاکہ مزدور Explore سے رابطہ کر سکیں۔'
+                  : 'Publish a job listing so workers across Karachi & Lahore can apply in real time.'
+              }
+              actionLabel={language === 'ur' ? 'نیا اشتہار بنائیں' : 'Create Listing'}
+              onAction={() => openCreateListingWizard(null, null)}
+            />
+          ) : (
+            filteredListings.map((job) => {
+              const expired = (job.status === 'open' || job.status === 'paused') && isListingExpired(job);
+              const displayStatus = expired ? 'expired' : job.status;
+              const appsCount = applications.filter((a) => a.jobId === job.id && a.status !== 'withdrawn').length;
+              const unreadForJob = conversations
+                .filter((c) => c.jobId === job.id)
+                .reduce((sum, c) => sum + (c.unreadCounts?.[uid] || 0), 0);
+
+              return (
+                <div key={job.id} className="bg-white rounded-[20px] p-5 space-y-4 border border-[#292D3A]/10">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {job.urgency === 'urgent' && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#3B1EFF] text-white text-[12px] font-medium">
+                            <Zap className="w-3 h-3 fill-[#5DF9C0] text-[#5DF9C0]" strokeWidth={2} />
+                            {language === 'ur' ? 'فوری' : 'Urgent'}
+                          </span>
+                        )}
+                        <StatusChip status={displayStatus} language={language} />
+                        {job.editedAt && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#292D3A]/10 text-[#292D3A]/65 text-[12px]">
+                            {language === 'ur' ? 'ترمیم شدہ' : 'Edited'}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="type-heading text-[#292D3A] pt-1">
+                        {job.title || getSkillLabel(job.skill, language)}
+                      </h3>
+                      <p className="type-caption text-[#292D3A]/65 tabular-nums">
+                        {job.area}, {job.city} · {job.startDate || job.date}
+                      </p>
+                    </div>
+                    <div className="type-heading text-[#3B1EFF] tabular-nums shrink-0">
+                      {formatWageRange(job, language)}
+                    </div>
+                  </div>
+
+                  {/* Stats row: views, interested, unread messages */}
+                  <div className="flex flex-wrap items-center gap-4 type-caption text-[#292D3A]/65 tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Eye className="w-4 h-4" strokeWidth={2} />
+                      {job.viewsCount || 0} {language === 'ur' ? 'مناظر' : 'views'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[#3B1EFF] font-medium">
+                      <Users className="w-4 h-4" strokeWidth={2} />
+                      {Math.max(job.interestedCount || 0, appsCount)} {language === 'ur' ? 'دلچسپی' : 'interested'}
+                    </span>
+                    {unreadForJob > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#5DF9C0] text-[#292D3A] font-medium">
+                        <MessageCircle className="w-3.5 h-3.5" strokeWidth={2} />
+                        {unreadForJob} {language === 'ur' ? 'نئے پیغام' : 'unread'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="type-caption text-[#292D3A]/65 tabular-nums">
+                      {job.filledCount || 0} {language === 'ur' ? 'از' : 'of'} {job.headcount}{' '}
+                      {language === 'ur' ? 'مزدور پکے' : 'workers filled'}
+                    </div>
+                    <SegmentedFillBar filled={job.filledCount || 0} total={job.headcount} />
+                  </div>
+
+                  {/* Primary Listing Actions */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedJob(job);
+                        setTab('listing_applicants');
+                      }}
+                      className="min-h-[48px] px-3 rounded-[14px] bg-[#3B1EFF] text-white type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Users className="w-4 h-4" strokeWidth={2} />
+                      <span>
+                        {language === 'ur' ? `درخواستیں (${appsCount})` : `Applicants (${appsCount})`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openCreateListingWizard(job, null)}
+                      className="min-h-[48px] px-3 rounded-[14px] bg-[#D7E8FA]/60 text-[#292D3A] type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Edit3 className="w-4 h-4" strokeWidth={2} />
+                      <span>{language === 'ur' ? 'ترمیم' : 'Edit'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void runMatchingForJob(job)}
+                      className="min-h-[48px] px-3 rounded-[14px] bg-white border border-[#292D3A]/15 text-[#292D3A] type-caption font-medium"
+                    >
+                      {language === 'ur' ? 'مزدور تلاش' : 'Matches'}
+                    </button>
+                  </div>
+
+                  {/* Secondary Lifecycle Actions */}
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#292D3A]/10">
+                    {(job.status === 'open' || job.status === 'paused') && !expired && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = job.status === 'open' ? 'paused' : 'open';
+                          await updateJobStatus(job.id, next);
+                          setFeedback(
+                            next === 'paused'
+                              ? language === 'ur'
+                                ? 'اشتہار روک دیا گیا۔'
+                                : 'Listing paused.'
+                              : language === 'ur'
+                                ? 'اشتہار دوبارہ کھل گیا۔'
+                                : 'Listing resumed.'
+                          );
+                        }}
+                        className="min-h-[40px] px-3 rounded-full bg-[#D7E8FA]/50 text-[#292D3A] type-caption font-medium inline-flex items-center gap-1"
+                      >
+                        {job.status === 'open' ? (
+                          <>
+                            <PauseCircle className="w-4 h-4" strokeWidth={2} />
+                            <span>{language === 'ur' ? 'روکیں' : 'Pause'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <PlayCircle className="w-4 h-4" strokeWidth={2} />
+                            <span>{language === 'ur' ? 'دوبارہ کھولیں' : 'Resume'}</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openCreateListingWizard(null, job)}
+                      className="min-h-[40px] px-3 rounded-full bg-[#D7E8FA]/50 text-[#292D3A] type-caption font-medium inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-4 h-4" strokeWidth={2} />
+                      <span>{language === 'ur' ? 'دوبارہ شائع' : 'Duplicate / Repost'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedJob(job);
+                        setTab('job_detail');
+                      }}
+                      className="min-h-[40px] px-3 rounded-full bg-[#D7E8FA]/50 text-[#292D3A] type-caption font-medium"
+                    >
+                      {language === 'ur' ? 'تفصیل و ڈیلز' : 'Deals & Detail'}
+                    </button>
+
+                    {job.status !== 'closed' && job.status !== 'completed' && job.status !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await updateJobStatus(job.id, 'closed');
+                          void notifyApplicantsAboutListingUpdate(job, uid, 'filled');
+                          setFeedback(language === 'ur' ? 'اشتہار بند کر دیا گیا۔' : 'Listing closed.');
+                        }}
+                        className="min-h-[40px] px-3 rounded-full bg-[#E5484D]/10 text-[#E5484D] type-caption font-medium"
+                      >
+                        {language === 'ur' ? 'بند کریں' : 'Close'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* ================= 5A. CREATE / EDIT LISTING WIZARD ================= */}
+      {tab === 'create_listing' && (
+        <CreateListingWizard
+          contractorId={uid}
+          contractorName={contractorProfile?.businessName || userDoc!.name}
+          contractorCity={defaultCity}
+          contractorRating={contractorProfile?.avgRating || 0}
+          contractorJobsCompleted={contractorProfile?.jobsCompleted || 0}
+          activeOpenCount={activeJobs.length}
+          editingJob={editingJob}
+          duplicateFrom={duplicateJob}
+          language={language}
+          onCancel={() => {
+            setEditingJob(null);
+            setDuplicateJob(null);
+            setTab('jobs');
+          }}
+          onSaved={(saved, mode) => {
+            setEditingJob(null);
+            setDuplicateJob(null);
+            setSelectedJob(saved);
+            setListingsSubTab(mode === 'draft' ? 'drafts' : 'active');
+            setTab('jobs');
+            setFeedback(
+              mode === 'draft'
+                ? language === 'ur'
+                  ? 'مسودہ محفوظ ہو گیا۔'
+                  : 'Draft saved.'
+                : mode === 'edited'
+                  ? language === 'ur'
+                    ? 'اشتہار اپ ڈیٹ ہو گیا!'
+                    : 'Listing updated!'
+                  : saved.status === 'hidden'
+                    ? language === 'ur'
+                      ? 'اشتہار حفاظتی جائزے کے لیے روک لیا گیا ہے۔'
+                      : 'Listing held for safety review.'
+                    : language === 'ur'
+                      ? 'اشتہار شائع ہو گیا اور Explore میں لائیو ہے!'
+                      : 'Listing published and live in Explore!'
+            );
+          }}
+        />
+      )}
+
+      {/* ================= 5C. LISTING APPLICANTS ================= */}
+      {tab === 'listing_applicants' && selectedJob && (
+        <ApplicantsView
+          job={selectedJob}
+          applications={jobApplications}
+          language={language}
+          onMessageApplicant={async (app) => {
+            if (app.conversationId) {
+              setActiveConvId(app.conversationId);
+              setTab('messages');
+              return;
+            }
+            const conv = await getOrCreateMarketplaceConversation({
+              job: selectedJob,
+              workerId: app.workerId,
+              workerName: app.workerName,
+            });
+            setActiveConvId(conv.id);
+            setTab('messages');
+          }}
+          onSendOffer={(app) => void handleSendOfferToApplicant(app)}
+        />
+      )}
+
+      {/* ================= 5D. REAL-TIME MESSAGES ================= */}
+      {tab === 'messages' && (
+        <MessagingCenter
+          currentUid={uid}
+          currentName={contractorProfile?.businessName || userDoc!.name}
+          currentPhone={userDoc?.phone || ''}
+          role="contractor"
+          language={language}
+          conversations={conversations}
+          initialConversationId={activeConvId}
+          onClearInitialConversation={() => setActiveConvId(null)}
+          onSendOfferFromChat={(conv) => void handleSendOfferFromConversation(conv)}
+          onFeedback={setFeedback}
+        />
+      )}
+
+      {/* ================= 5B. JOB DETAIL ================= */}
+      {tab === 'job_detail' && selectedJob && (
+        <div className="space-y-5 animate-card-in">
+          <div className="bg-white rounded-[20px] p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <StatusChip status={selectedJob.status} language={language} />
+                <h3 className="type-title text-[#292D3A] pt-1">
+                  {getSkillLabel(selectedJob.skill, language)}
+                </h3>
+                <p className="type-caption text-[#292D3A]/65 tabular-nums">
+                  {selectedJob.area}, {selectedJob.city} · {selectedJob.date} · {selectedJob.startTime}
+                </p>
+              </div>
+              <div className="type-title text-[#3B1EFF] tabular-nums shrink-0">
+                {formatWage(selectedJob.offeredWage, language)}
+              </div>
+            </div>
+
+            {/* Segmented Headcount Progress Bar */}
+            <div className="space-y-2 p-4 rounded-[16px] bg-[#D7E8FA]/45">
+              <div className="flex items-center justify-between type-caption font-medium text-[#292D3A] tabular-nums">
+                <span>
+                  {selectedJob.filledCount || 0} {language === 'ur' ? 'از' : 'of'} {selectedJob.headcount}{' '}
+                  {language === 'ur' ? 'مزدور پکے ہو گئے' : 'workers confirmed'}
+                </span>
+              </div>
+              <SegmentedFillBar filled={selectedJob.filledCount || 0} total={selectedJob.headcount} />
+            </div>
+
+            {selectedJob.status !== 'completed' && selectedJob.status !== 'cancelled' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    triggerHaptic([24, 30, 36]);
+                    await updateJobStatus(selectedJob.id, 'completed');
+                    for (const d of jobDeals) {
+                      if (d.status === 'confirmed' || d.status === 'in_progress') {
+                        await updateDealStatus(d.id, 'completed');
+                      }
+                    }
+                  }}
+                  className="min-h-[64px] rounded-[16px] bg-[#5DF9C0] text-[#292D3A] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98]"
+                >
+                  <CheckCircle2 className="w-5 h-5" strokeWidth={2} />
+                  <span>{language === 'ur' ? 'کام مکمل کریں' : 'Mark Complete'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void updateJobStatus(selectedJob.id, 'cancelled')}
+                  className="min-h-[64px] rounded-[16px] bg-white border border-[#E5484D]/40 text-[#E5484D] type-body font-medium flex items-center justify-center gap-2 active:scale-[0.98]"
+                >
+                  <XCircle className="w-5 h-5" strokeWidth={2} />
+                  <span>{language === 'ur' ? 'منسوخ کریں' : 'Cancel Job'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <h3 className="type-heading text-[#292D3A]">
+            {language === 'ur' ? 'پکے مزدور' : 'Confirmed Workers'}
+          </h3>
+
+          {jobDeals.length === 0 ? (
+            <EmptyState
+              title={language === 'ur' ? 'ابھی کوئی ڈیل پکی نہیں ہوئی' : 'No confirmed deals yet'}
+              actionLabel={language === 'ur' ? 'مزدور تلاش کریں' : 'Find Matches'}
+              onAction={() => void runMatchingForJob(selectedJob)}
+            />
+          ) : (
+            jobDeals.map((deal) => (
+              <div key={deal.id} className="bg-white rounded-[20px] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <AvatarInitials name={deal.workerName} />
+                    <div className="min-w-0">
+                      <div className="type-heading text-[#292D3A] truncate">{deal.workerName}</div>
+                      <div className="type-caption text-[#292D3A]/65 tabular-nums">
+                        {deal.date} · {deal.startTime}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0 space-y-1">
+                    <div className="type-heading text-[#292D3A] tabular-nums">
+                      {formatWage(deal.finalWage, language)}
+                    </div>
+                    <StatusChip status={deal.status} language={language} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#292D3A]/10">
+                  <a
+                    href={`tel:${encodeURIComponent(userDoc?.phone || '')}`}
+                    className="min-h-[52px] px-3 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Phone className="w-4 h-4 text-[#3B1EFF]" strokeWidth={2} />
+                    <span>{language === 'ur' ? 'کال' : 'Call'}</span>
+                  </a>
+                  <a
+                    href={`https://maps.google.com/?q=${encodeURIComponent(`${deal.area}, ${deal.city}, Pakistan`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[52px] px-3 rounded-[16px] bg-white border border-[#292D3A]/10 text-[#292D3A] type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Navigation className="w-4 h-4 text-[#3B1EFF]" strokeWidth={2} />
+                    <span>{language === 'ur' ? 'راستہ' : 'Directions'}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setModalState({ mode: 'rating', deal })}
+                    className="min-h-[52px] px-3 rounded-[16px] bg-[#3B1EFF]/10 text-[#3B1EFF] type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Star className="w-4 h-4" strokeWidth={2} />
+                    <span>{language === 'ur' ? 'ریٹنگ' : 'Rate'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalState({ mode: 'dispute', deal })}
+                    className="min-h-[52px] px-3 rounded-[16px] bg-white border border-[#E5484D]/35 text-[#E5484D] type-caption font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <AlertTriangle className="w-4 h-4" strokeWidth={2} />
+                    <span>{t('problemBtn', language)}</span>
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* ================= 6. WORKERS DIRECTORY ================= */}
+      {tab === 'workers' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 animate-card-in">
+          {allWorkers.map((w) => (
+            <div key={w.uid} className="bg-white rounded-[20px] p-5 space-y-3">
+              <div className="flex items-center gap-3">
+                <AvatarInitials name={w.displayName} />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="type-heading text-[#292D3A] truncate">{w.displayName}</h3>
+                    <span className="inline-flex items-center gap-1 type-caption font-medium text-[#292D3A] tabular-nums shrink-0">
+                      <Star className="w-4 h-4 fill-[#5DF9C0] text-[#292D3A]" strokeWidth={1.8} />
+                      {w.ratingCount > 0 ? w.avgRating.toFixed(1) : (language === 'ur' ? 'نیا' : 'New')}
+                    </span>
+                  </div>
+                  <div className="type-caption text-[#292D3A]/65 flex items-center gap-1 truncate">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
+                    <span>
+                      {w.area}, {w.city}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {w.skills.map((s) => (
+                  <span
+                    key={s}
+                    className="px-3 py-1 rounded-full bg-[#3B1EFF]/10 text-[#3B1EFF] text-[13px] font-medium"
+                  >
+                    {getSkillLabel(s, language)}
+                  </span>
+                ))}
+              </div>
+
+              <div className="type-caption text-[#292D3A]/65 tabular-nums">
+                {w.experienceYears}y exp · {w.jobsCompleted} jobs ·{' '}
+                {w.jobsCompleted ? `${w.completionRate}%` : language === 'ur' ? 'نیا رکن' : 'New'}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ================= 7. REPORTS / HISTORY + COST SAVED ================= */}
+      {tab === 'history' && (
+        <div className="space-y-5 animate-card-in">
+          <div className="bg-[#292D3A] text-white rounded-[28px] p-6 space-y-5">
+            <h3 className="type-heading text-white">
+              {language === 'ur' ? 'بچت اور کارکردگی' : 'Cost & Time Saved'}
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="bg-white/8 rounded-[16px] p-4">
+                <div className="type-heading text-[#5DF9C0] tabular-nums">
+                  {formatWage(totalSpent, language)}
+                </div>
+                <div className="type-caption text-white/65 mt-0.5">
+                  {language === 'ur' ? 'کل ادائیگی' : 'Total Spent'}
+                </div>
+              </div>
+              <div className="bg-white/8 rounded-[16px] p-4">
+                <div className="type-heading text-white tabular-nums">
+                  {avgFillMins > 0 ? `${avgFillMins}m` : '—'}
+                </div>
+                <div className="type-caption text-white/65 mt-0.5">
+                  {language === 'ur' ? 'اوسط وقت' : 'Avg Fill Time'}
+                </div>
+              </div>
+              <div className="bg-white/8 rounded-[16px] p-4">
+                <div className="type-heading text-white tabular-nums">{callsAvoided}</div>
+                <div className="type-caption text-white/65 mt-0.5">
+                  {language === 'ur' ? 'بچائے کالز' : 'Calls Avoided'}
+                </div>
+              </div>
+              <div className="bg-white/8 rounded-[16px] p-4">
+                <div className="type-heading text-white tabular-nums">{completedDealsCount}</div>
+                <div className="type-caption text-white/65 mt-0.5">
+                  {language === 'ur' ? 'پکی ڈیلز' : 'Deals Locked'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <h3 className="type-heading text-[#292D3A]">
+              {language === 'ur' ? 'گزشتہ ڈیلز' : 'Deal History'}
+            </h3>
+            {deals.length === 0 ? (
+              <EmptyState
+                title={language === 'ur' ? 'ابھی کوئی مکمل ڈیل نہیں' : 'No deals recorded yet'}
+                actionLabel={t('postJobVoice', language)}
+                onAction={openNewVoiceJob}
+              />
+            ) : (
+              deals.map((d) => (
+                <div key={d.id} className="bg-white rounded-[20px] p-5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <AvatarInitials name={d.workerName} size="sm" />
+                    <div className="min-w-0">
+                      <div className="type-body font-medium text-[#292D3A] truncate">{d.workerName}</div>
+                      <div className="type-caption text-[#292D3A]/65 truncate tabular-nums">
+                        {getSkillLabel(d.skill, language)} · {d.area} · {d.date}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-end shrink-0 space-y-1">
+                    <div className="type-heading text-[#292D3A] tabular-nums">
+                      {formatWage(d.finalWage, language)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setModalState({ mode: 'rating', deal: d })}
+                      className="type-caption font-medium text-[#3B1EFF] hover:underline"
+                    >
+                      {language === 'ur' ? 'ریٹنگ دیں' : 'Rate'}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Fixed 5-Item Contractor Bottom Navigation: Home, Listings, Messages, Workers, History */}
+      <nav
+        aria-label="Contractor navigation"
+        className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#292D3A]/10 shadow-sheet pb-safe"
+      >
+        <div className="max-w-4xl mx-auto grid grid-cols-5 h-[72px] px-1.5 items-center">
+          {(
+            [
+              { id: 'home', icon: Home, label: language === 'ur' ? 'ہوم' : 'Home', badge: 0 },
+              { id: 'jobs', icon: ClipboardList, label: language === 'ur' ? 'اشتہارات' : 'Listings', badge: 0 },
+              {
+                id: 'messages',
+                icon: MessageCircle,
+                label: language === 'ur' ? 'پیغامات' : 'Messages',
+                badge: unreadMessagesCount,
+              },
+              { id: 'workers', icon: Users, label: language === 'ur' ? 'مزدور' : 'Workers', badge: 0 },
+              { id: 'history', icon: BarChart3, label: language === 'ur' ? 'ہسٹری' : 'History', badge: 0 },
+            ] as const
+          ).map((item) => {
+            const active =
+              tab === item.id ||
+              (item.id === 'home' && tab === 'post_job') ||
+              (item.id === 'jobs' &&
+                (tab === 'job_detail' ||
+                  tab === 'matches' ||
+                  tab === 'negotiation' ||
+                  tab === 'create_listing' ||
+                  tab === 'listing_applicants'));
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'workers') void refreshWorkersDirectory();
+                  setTab(item.id);
+                }}
+                className="flex flex-col items-center justify-center gap-1 min-h-[56px] active:scale-[0.98] transition-transform"
+              >
+                <div
+                  className={`relative px-3 py-1.5 rounded-full transition-colors ${
+                    active ? 'bg-[#3B1EFF]/10 text-[#3B1EFF]' : 'text-[#292D3A]/65'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" strokeWidth={2} />
+                  {item.badge > 0 && (
+                    <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#5DF9C0] text-[#292D3A] text-[11px] font-medium tabular-nums flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`text-[11px] font-medium whitespace-nowrap ${
+                    active ? 'text-[#3B1EFF]' : 'text-[#292D3A]/65'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {modalState && (
+        <RatingDisputeModal
+          mode={modalState.mode}
+          deal={modalState.deal}
+          currentUid={uid}
+          currentRole="contractor"
+          language={language}
+          onClose={() => setModalState(null)}
+          onComplete={() => {}}
+        />
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,253 @@
+@import "tailwindcss";
+
+:root {
+  /* Strict 5-color palette + semantic tints */
+  --emc-bg: #D7E8FA;
+  --emc-surface: #FFFFFF;
+  --emc-charcoal: #292D3A;
+  --emc-charcoal-65: rgba(41, 45, 58, 0.65);
+  --emc-charcoal-10: rgba(41, 45, 58, 0.10);
+  --emc-charcoal-06: rgba(41, 45, 58, 0.06);
+  --emc-ocean: #3B1EFF;
+  --emc-ocean-10: rgba(59, 30, 255, 0.10);
+  --emc-mint: #5DF9C0;
+  --emc-mint-20: rgba(93, 249, 192, 0.22);
+  --emc-red: #E5484D;
+  --emc-red-10: rgba(229, 72, 77, 0.10);
+
+  /* Soft elevation for floating sheets only */
+  --emc-shadow-sheet: 0 4px 16px rgba(41, 45, 58, 0.08);
+
+  /* Typography */
+  --font-latin: 'Neue Montreal', 'Inter Tight', 'Hanken Grotesk', system-ui, -apple-system, sans-serif;
+  --font-urdu-primary: 'Noto Nastaliq Urdu', 'Noto Sans Arabic', system-ui, sans-serif;
+  --font-urdu-ui: 'Noto Sans Arabic', 'Inter Tight', system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: var(--emc-bg);
+    color: var(--emc-charcoal);
+    font-family: var(--font-latin);
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--emc-bg);
+    color: var(--emc-charcoal);
+    min-height: 100dvh;
+  }
+
+  /* Primary Urdu uses Nastaliq with generous line-height so ascenders/descenders never clip */
+  html[lang="ur"] {
+    font-family: var(--font-urdu-ui);
+    letter-spacing: 0;
+  }
+
+  html[lang="ur"] h1,
+  html[lang="ur"] h2,
+  html[lang="ur"] h3,
+  html[lang="ur"] .urdu-primary {
+    font-family: var(--font-urdu-primary);
+    line-height: 1.95;
+  }
+
+  /* Small UI labels & numbers in Urdu stay crisp with Noto Sans Arabic */
+  html[lang="ur"] .urdu-compact,
+  html[lang="ur"] input,
+  html[lang="ur"] select,
+  html[lang="ur"] textarea {
+    font-family: var(--font-urdu-ui);
+    line-height: 1.5;
+  }
+
+  button, a, input, select, textarea {
+    touch-action: manipulation;
+  }
+
+  /* Accessible visible focus ring in Ocean Blue */
+  :focus-visible {
+    outline: 2px solid var(--emc-ocean);
+    outline-offset: 2px;
+  }
+}
+
+/* Type Scale (Latin base; Urdu scaled ~15% larger for readability) */
+.type-display {
+  font-size: 40px;
+  line-height: 44px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+html[lang="ur"] .type-display {
+  font-size: 44px;
+  line-height: 52px;
+  letter-spacing: 0;
+}
+
+.type-title {
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+html[lang="ur"] .type-title {
+  font-family: var(--font-urdu-primary);
+  font-size: 31px;
+  line-height: 1.85;
+  letter-spacing: 0;
+}
+
+.type-heading {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 500;
+}
+html[lang="ur"] .type-heading {
+  font-family: var(--font-urdu-primary);
+  font-size: 22px;
+  line-height: 1.9;
+}
+
+.type-body {
+  font-size: 17px;
+  line-height: 26px;
+  font-weight: 400;
+}
+html[lang="ur"] .type-body {
+  font-size: 18px;
+  line-height: 1.85;
+}
+
+.type-caption {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+html[lang="ur"] .type-caption {
+  font-family: var(--font-urdu-ui);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-latin);
+}
+
+.shadow-sheet {
+  box-shadow: var(--emc-shadow-sheet);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Subtle, purposeful motion (200-250ms ease-out; 600ms mint success burst) */
+@keyframes emcCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes emcSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes emcMicPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes emcSoundbarListen {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes emcSoundbarCalm {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(0.85);
+    opacity: 1;
+  }
+}
+
+@keyframes emcMintBurst {
+  0% {
+    transform: scale(0.65);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-card-in {
+  animation: emcCardIn 220ms ease-out both;
+}
+
+.animate-sheet-up {
+  animation: emcSheetUp 240ms ease-out both;
+}
+
+.animate-mic-ring {
+  animation: emcMicPulse 1.4s ease-out infinite;
+}
+
+.animate-bar-listen {
+  transform-origin: center;
+  animation: emcSoundbarListen 640ms ease-in-out infinite;
+}
+
+.animate-bar-calm {
+  transform-origin: center;
+  animation: emcSoundbarCalm 1100ms ease-in-out infinite;
+}
+
+.animate-mint-burst {
+  animation: emcMintBurst 600ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-card-in,
+  .animate-sheet-up,
+  .animate-mic-ring,
+  .animate-bar-listen,
+  .animate-bar-calm,
+  .animate-mint-burst {
+    animation: none !important;
+    transition: none !important;
+  }
+}

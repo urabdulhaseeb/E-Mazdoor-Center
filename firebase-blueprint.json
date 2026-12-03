@@ -1,0 +1,488 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Core authenticated user record with PII (phone) isolated to owner and admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["worker", "contractor", "admin"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "language": { "type": "string", "enum": ["ur", "en"] },
+        "flagged": { "type": "boolean" },
+        "flagReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "name", "phone", "language", "flagged", "createdAt"]
+    },
+    "WorkerProfile": {
+      "title": "WorkerProfile",
+      "description": "Owner-private worker profile containing private minimum daily wage and skills.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "skills": { "type": "array" },
+        "experienceYears": { "type": "number" },
+        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "wageMin": { "type": "number" },
+        "wageMax": { "type": "number" },
+        "availability": { "type": "array" },
+        "bookedDates": { "type": "array" },
+        "avgRating": { "type": "number" },
+        "ratingCount": { "type": "number" },
+        "jobsCompleted": { "type": "number" },
+        "completionRate": { "type": "number" },
+        "noShows": { "type": "number" },
+        "isAvailable": { "type": "boolean" },
+        "flagged": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "introTranscript": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "skills", "experienceYears", "area", "city", "wageMin", "wageMax", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
+    },
+    "WorkerDirectoryEntry": {
+      "title": "WorkerDirectoryEntry",
+      "description": "Public matching view of worker profile with NO private wageMin or phone number.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "skills": { "type": "array" },
+        "experienceYears": { "type": "number" },
+        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "availability": { "type": "array" },
+        "bookedDates": { "type": "array" },
+        "avgRating": { "type": "number" },
+        "ratingCount": { "type": "number" },
+        "jobsCompleted": { "type": "number" },
+        "completionRate": { "type": "number" },
+        "noShows": { "type": "number" },
+        "isAvailable": { "type": "boolean" },
+        "flagged": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "skills", "experienceYears", "area", "city", "availability", "avgRating", "ratingCount", "jobsCompleted", "completionRate", "noShows", "isAvailable", "flagged", "updatedAt"]
+    },
+    "ContractorProfile": {
+      "title": "ContractorProfile",
+      "description": "Contractor public profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "avgRating": { "type": "number" },
+        "ratingCount": { "type": "number" },
+        "jobsPosted": { "type": "number" },
+        "jobsCompleted": { "type": "number" },
+        "flagged": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "businessName", "city", "avgRating", "ratingCount", "jobsPosted", "jobsCompleted", "flagged", "updatedAt"]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "Daily-wage job or live marketplace listing published by a contractor.",
+      "type": "object",
+      "properties": {
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
+        "skills": { "type": "array" },
+        "otherSkill": { "type": "string", "maxLength": 80 },
+        "headcount": { "type": "number" },
+        "filledCount": { "type": "number" },
+        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "landmark": { "type": "string", "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 20 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "durationDays": { "type": "number" },
+        "durationValue": { "type": "number" },
+        "durationUnit": { "type": "string", "enum": ["one_day", "day", "week", "month"] },
+        "offeredWage": { "type": "number" },
+        "wageType": { "type": "string", "enum": ["daily", "hourly", "fixed"] },
+        "wageMin": { "type": "number" },
+        "wageMax": { "type": "number" },
+        "extras": { "type": "object" },
+        "urgency": { "type": "string", "enum": ["standard", "urgent"] },
+        "imageCount": { "type": "number" },
+        "coverThumb": { "type": "string", "maxLength": 60000 },
+        "viewsCount": { "type": "number" },
+        "interestedCount": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "editedAt": { "type": "string", "maxLength": 40 },
+        "riskFlag": { "type": "string", "enum": ["none", "low", "medium", "high"] },
+        "riskReason": { "type": "string", "maxLength": 300 },
+        "contractorRating": { "type": "number" },
+        "contractorJobsCompleted": { "type": "number" },
+        "contractorVerified": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "invitedWorkerIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "open", "matching", "partially_filled", "paused", "filled", "completed", "closed", "expired", "hidden", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contractorId", "contractorName", "skill", "headcount", "filledCount", "area", "city", "date", "startTime", "durationDays", "offeredWage", "notes", "invitedWorkerIds", "status", "createdAt", "updatedAt"]
+    },
+    "JobImage": {
+      "title": "JobImage",
+      "description": "Compressed site photo stored in jobs/{jobId}/images subcollection (max 4 per job, <=380KB data URL).",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "dataUrl": { "type": "string", "maxLength": 380000 },
+        "mimeType": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "contractorId", "index", "dataUrl", "mimeType", "createdAt"]
+    },
+    "Application": {
+      "title": "Application",
+      "description": "Worker expression of interest for an open marketplace job listing (1 per worker per job).",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "workerSkills": { "type": "array" },
+        "workerArea": { "type": "string", "maxLength": 100 },
+        "workerCity": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "workerRating": { "type": "number" },
+        "workerJobsCompleted": { "type": "number" },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "message": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["interested", "shortlisted", "declined", "withdrawn", "offered", "hired"] },
+        "matchScore": { "type": "number" },
+        "matchReasonUr": { "type": "string", "maxLength": 300 },
+        "matchReasonEn": { "type": "string", "maxLength": 300 },
+        "distanceKm": { "type": "number" },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "jobTitle", "workerId", "workerName", "workerSkills", "workerArea", "workerCity", "workerRating", "workerJobsCompleted", "contractorId", "contractorName", "message", "status", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Listing-scoped two-party conversation between a worker and contractor with privacy & block controls.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "jobWageSummary": { "type": "string", "maxLength": 100 },
+        "jobStatus": { "type": "string", "enum": ["draft", "open", "matching", "partially_filled", "paused", "filled", "completed", "closed", "expired", "hidden", "cancelled"] },
+        "participants": { "type": "array" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadCounts": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "blocked", "closed"] },
+        "blockedBy": { "type": "string", "maxLength": 128 },
+        "sharedPhones": { "type": "object" },
+        "messageCount": { "type": "number" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "jobTitle", "jobWageSummary", "jobStatus", "participants", "workerId", "workerName", "contractorId", "contractorName", "lastMessage", "lastMessageAt", "unreadCounts", "status", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Immutable chat or system message inside a conversation (only readBy can be updated).",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["worker", "contractor", "system"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "type": { "type": "string", "enum": ["text", "system"] },
+        "masked": { "type": "boolean" },
+        "flagged": { "type": "boolean" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participants", "senderId", "senderRole", "text", "type", "readBy", "createdAt"]
+    },
+    "SavedJob": {
+      "title": "SavedJob",
+      "description": "Worker bookmark for a job listing.",
+      "type": "object",
+      "properties": {
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workerId", "jobId", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Safety report filed against a listing, user, or conversation for Trust Agent & admin review.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["job", "user", "conversation"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "Offer": {
+      "title": "Offer",
+      "description": "Job invitation sent from a contractor to a matched worker.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
+        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "durationDays": { "type": "number" },
+        "offeredWage": { "type": "number" },
+        "matchScore": { "type": "number" },
+        "matchReasonUr": { "type": "string", "maxLength": 300 },
+        "matchReasonEn": { "type": "string", "maxLength": 300 },
+        "distanceKm": { "type": "number" },
+        "isDemoWorker": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["invited", "negotiating", "accepted", "declined", "expired", "no_deal"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "workerId", "workerName", "contractorId", "contractorName", "skill", "area", "city", "date", "startTime", "durationDays", "offeredWage", "matchScore", "matchReasonUr", "matchReasonEn", "distanceKm", "status", "createdAt", "updatedAt"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "Confirmed daily-wage agreement locked after both sides accept.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "offerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "skill": { "type": "string", "enum": ["mason", "painter", "electrician", "helper", "plumber", "carpenter", "welder", "tile_fixer"] },
+        "area": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "enum": ["Karachi", "Lahore"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "durationDays": { "type": "number" },
+        "finalWage": { "type": "number" },
+        "terms": { "type": "object" },
+        "status": { "type": "string", "enum": ["confirmed", "in_progress", "completed", "disputed", "cancelled"] },
+        "lockedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "offerId", "workerId", "workerName", "contractorId", "contractorName", "skill", "area", "city", "date", "startTime", "durationDays", "finalWage", "terms", "status", "lockedAt", "updatedAt"]
+    },
+    "Negotiation": {
+      "title": "Negotiation",
+      "description": "Shuttle negotiation session transcript without private wage limits.",
+      "type": "object",
+      "properties": {
+        "offerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "currentOffer": { "type": "number" },
+        "roundCount": { "type": "number" },
+        "workerAccepted": { "type": "boolean" },
+        "contractorAccepted": { "type": "boolean" },
+        "terms": { "type": "object" },
+        "rounds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "confirmed", "no_deal", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["offerId", "jobId", "workerId", "workerName", "contractorId", "contractorName", "currentOffer", "roundCount", "workerAccepted", "contractorAccepted", "terms", "rounds", "status", "createdAt", "updatedAt"]
+    },
+    "Rating": {
+      "title": "Rating",
+      "description": "Immutable post-job rating created by a party to a confirmed/completed deal.",
+      "type": "object",
+      "properties": {
+        "dealId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromRole": { "type": "string", "enum": ["worker", "contractor"] },
+        "stars": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 500 },
+        "sentiment": { "type": "string", "enum": ["positive", "neutral", "negative", "abusive"] },
+        "flaggedLanguage": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dealId", "fromUid", "toUid", "fromRole", "stars", "comment", "sentiment", "flaggedLanguage", "createdAt"]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "Dispute mediation record with statements from both sides and Trust Agent advisory summary.",
+      "type": "object",
+      "properties": {
+        "dealId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contractorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "filedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "statements": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "resolution": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "awaiting_other_party", "resolved", "escalated"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dealId", "workerId", "contractorId", "filedByUid", "statements", "summary", "resolution", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app and TTS confirmation notification queued for a user.",
+      "type": "object",
+      "properties": {
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["offer", "negotiation", "deal_confirmed", "no_deal", "rating_due", "dispute", "flag", "message", "applicant", "urgent_job", "job_updated", "listing_filled", "listing_expiring"] },
+        "titleUr": { "type": "string", "maxLength": 150 },
+        "titleEn": { "type": "string", "maxLength": 150 },
+        "messageUr": { "type": "string", "maxLength": 500 },
+        "messageEn": { "type": "string", "maxLength": 500 },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "ttsSpoken": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["toUid", "fromUid", "type", "titleUr", "titleEn", "messageUr", "messageEn", "relatedId", "read", "createdAt"]
+    },
+    "AgentLog": {
+      "title": "AgentLog",
+      "description": "Server-only orchestrator audit log of every agent decision.",
+      "type": "object",
+      "properties": {
+        "agentName": { "type": "string", "enum": ["Orchestrator", "OnboardingAgent", "JobIntakeAgent", "MatchingAgent", "NegotiationAgent", "TrustAgent"] },
+        "action": { "type": "string", "maxLength": 100 },
+        "inputSummary": { "type": "string", "maxLength": 500 },
+        "outputSummary": { "type": "string", "maxLength": 500 },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agentName", "action", "inputSummary", "outputSummary", "relatedId", "createdAt"]
+    },
+    "PrivateLimit": {
+      "title": "PrivateLimit",
+      "description": "Strictly server-only negotiation private constraints (contractorMaxBudget, workerMinWage). Zero client access.",
+      "type": "object",
+      "properties": {
+        "negotiationId": { "type": "string", "maxLength": 128 },
+        "contractorMaxBudget": { "type": "number" },
+        "workerMinWage": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["negotiationId", "contractorMaxBudget", "workerMinWage", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profiles with PII restricted to owner and admin."
+    },
+    "/workerProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/WorkerProfile" },
+      "description": "Owner-private worker profiles including private minimum wage."
+    },
+    "/workerDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/WorkerDirectoryEntry" },
+      "description": "Public-safe worker cards used for matching without private wageMin or phone."
+    },
+    "/contractorProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/ContractorProfile" },
+      "description": "Contractor public business and reliability profiles."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Contractor job postings and live marketplace listings."
+    },
+    "/jobs/{jobId}/images/{imageId}": {
+      "schema": { "$ref": "#/entities/JobImage" },
+      "description": "Compressed project site photos (up to 4 per listing, lazy loaded)."
+    },
+    "/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/Application" },
+      "description": "Worker applications / interest expressions for open listings."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Two-party listing-scoped messaging conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Immutable chat and system messages within a conversation."
+    },
+    "/savedJobs/{savedJobId}": {
+      "schema": { "$ref": "#/entities/SavedJob" },
+      "description": "Worker bookmarked job listings."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "User safety reports routed to Trust Agent and admin review."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Job offers linking contractors and matched workers."
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Locked wage agreements between workers and contractors."
+    },
+    "/negotiations/{negotiationId}": {
+      "schema": { "$ref": "#/entities/Negotiation" },
+      "description": "Shuttle negotiation logs without private constraints."
+    },
+    "/ratings/{ratingId}": {
+      "schema": { "$ref": "#/entities/Rating" },
+      "description": "Immutable post-job ratings created by deal participants."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Dispute mediation statements and Trust Agent advisory outcomes."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app and TTS confirmation notifications per user."
+    },
+    "/agentLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AgentLog" },
+      "description": "Server-only agent execution logs."
+    },
+    "/privateLimits/{limitId}": {
+      "schema": { "$ref": "#/entities/PrivateLimit" },
+      "description": "Server-only private negotiation limits."
+    }
+  }
+}
